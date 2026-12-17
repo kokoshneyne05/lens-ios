@@ -1,0 +1,7 @@
+Lens 2.1 · Сборка IPA без подписи через GitHub Actions
+
+1. Распакуйте Lens-2.1-build.zip. Вложенный Lens-source.zip оставьте архивом.
+2. Загрузите Lens-source.zip в корень репозитория GitHub. Если в репозитории есть распакованный проект Lens.xcodeproj, сборка использует его в первую очередь.
+3. Сохраните файл сборки в репозитории по пути .github/workflows/unsigned.yml. Если папка .github не видна на iPhone, нажмите Add file → Create new file, укажите этот путь и вставьте текст из видимой копии unsigned.yml. Сохраните изменения в основной ветке.
+4. Откройте Actions → Build Lens unsigned IPA → Run workflow.
+5. После успешной сборки скачайте Lens-unsigned из раздела Artifacts. Для установки IPA на iPhone нужна подпись.
