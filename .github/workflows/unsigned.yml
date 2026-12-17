@@ -1,0 +1,36 @@
+name: Build Lens unsigned IPA
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare project
+        run: |
+          if [ -f Lens.xcodeproj/project.pbxproj ]; then
+            echo "PROJECT_DIR=." >> "$GITHUB_ENV"
+          else
+            test -s Lens-source.zip
+            unzip -q Lens-source.zip -d source
+            test -s source/Lens.xcodeproj/project.pbxproj
+            echo "PROJECT_DIR=source" >> "$GITHUB_ENV"
+          fi
+      - name: Build and verify IPA
+        run: |
+          cd "$PROJECT_DIR"
+          bash scripts/ipa.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lens-unsigned
+          path: ${{ env.PROJECT_DIR }}/dist/Lens-unsigned.ipa*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
