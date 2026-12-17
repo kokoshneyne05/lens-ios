@@ -280,7 +280,7 @@ export function analyze(input, markers = []) {
   if (input.kind === 'snapshot') {
     report.title = cleanURL(input.url)
     add({ text: input.html, name: 'DOM.html', role: 'dom', url: input.url })
-    report.storage = normalizeStore(input.storage)
+    report.storage = input.storage ? normalizeStore(input.storage) : null
     report.journal = list(input.journal?.events, 400).map((e) => ({
       kind: txt(e?.kind, 12),
       tag: txt(e?.tag, 60),
@@ -336,11 +336,48 @@ export function analyze(input, markers = []) {
         }
       } else {
         const id = add(f)
-        if (f.url)
+        if (f.url && f.role !== 'dom')
           report.entries.push({
             ...resource({ ...f, bytes: report.files[id]?.size, source: 'GET' }, 'Источник'),
             file: id,
           })
+      }
+    }
+    // Expand only sourcesContent from explicitly imported local version 3 maps.
+    // Never resolve the names, sourceRoot or sourceMappingURL over the network.
+    for (const f of list(input.files, 30)) {
+      if ((f.role && f.role !== 'file') || !/\.map$/i.test(f.name) || typeof f.text !== 'string') continue
+      try {
+        const map = JSON.parse(f.text)
+        if (map?.version !== 3) throw Error()
+        let count = 0,
+          limited = false
+        const parts = Array.isArray(map.sections) ? map.sections.slice(0, 40).map((x) => x?.map) : [map]
+        outer: for (const part of parts) {
+          if (part?.version !== 3 || !Array.isArray(part.sourcesContent)) continue
+          for (const [i, source] of part.sourcesContent.entries()) {
+            if (typeof source !== 'string') continue
+            if (count >= 40 || budget < source.length || report.files.length >= 80) {
+              limited = true
+              break outer
+            }
+            const path = txt(part.sources?.[i], 2000).split(/[?#]/)[0].split(/[\\/]/).pop()
+            const name = (path || 'module-' + (count + 1) + '.txt')
+              .replace(/[\u0000-\u001f\u007f]/g, '')
+              .slice(-150)
+            add({ text: source, name, role: 'map' })
+            count++
+          }
+        }
+        report.notes.push(
+          'Source Map · ' +
+            txt(f.name, 80) +
+            ' · встроенных исходников открыто ' +
+            count +
+            (limited ? ' (лимит)' : ''),
+        )
+      } catch {
+        report.notes.push('Не удалось прочитать карту исходников версии 3.')
       }
     }
     report.title = report.files[0]?.url || txt(input.files?.[0]?.name) || 'Локальные данные'

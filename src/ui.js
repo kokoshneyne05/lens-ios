@@ -79,6 +79,7 @@ const modeNames = {
   har: 'HAR',
   cache: 'Кэш',
   dom: 'DOM',
+  map: 'Source Map',
   file: 'Файл',
   decoded: 'Декодер',
 }
@@ -150,16 +151,54 @@ async function scan() {
   netQuery = ''
   filter = -1
 }
-window.begin = async (payload, section = 'overview') => {
+let keepMarkers = false
+function preferences(saved) {
+  profile = { ...defaults }
+  markers = []
+  keepMarkers = false
   try {
-    markers = []
+    const data = JSON.parse(bridge ? saved || '{}' : localStorage.getItem('Lens.inspector.v2') || '{}')
+    for (const [key, fallback] of Object.entries(defaults)) {
+      const value = data.profile?.[key]
+      if (typeof value !== typeof fallback) continue
+      if (key === 'device' && !Object.hasOwn(profiles, value)) continue
+      if (typeof value === 'number' && (!Number.isFinite(value) || value < 0 || value > 100000)) continue
+      profile[key] = typeof value === 'string' ? value.slice(0, 30) : value
+    }
+    if (Array.isArray(data.markers)) {
+      markers = data.markers
+        .filter((s) => typeof s === 'string' && s)
+        .slice(0, 10)
+        .map((s) => s.slice(0, 80))
+      keepMarkers = true
+    }
+  } catch {}
+}
+function persist() {
+  const body = JSON.stringify({ profile, markers: keepMarkers ? markers : undefined })
+  try {
+    if (bridge) bridge.postMessage({ action: 'preferences', body })
+    else localStorage.setItem('Lens.inspector.v2', body)
+  } catch {
+    toast('Не удалось сохранить настройки.')
+  }
+}
+window.begin = async (payload, section = 'overview', saved) => {
+  try {
+    preferences(saved)
     decoder = { mode: 'base64', value: '', result: '' }
     values = []
     input = JSON.parse(payload)
     isDemo = input.kind === 'demo'
     if (isDemo) input = structuredClone(demo)
     await scan()
-    go(section)
+    if (section === 'compare') {
+      go('code')
+      if (report.files.length >= 2) {
+        comparison()
+        await compareSelection()
+      }
+    } else go(section)
   } catch (e) {
     $('nav').innerHTML = ''
     app.innerHTML = empty(e.message) + (!bridge ? btn('import', 'Выбрать другой файл', 'wide primary') : '')
@@ -266,6 +305,7 @@ function code() {
     ${btn('copycode', icon(Copy, 16), '', 'Копировать код')}${btn('source', icon(Download, 16), '', 'Сохранить текст')}</div>
   <form class="find" id="search">${icon(Search, 16)}<input id="pattern" value="${esc(pattern)}" placeholder="Поиск по коду" maxlength="160" autocomplete="off" autocapitalize="off" spellcheck="false">
   <small>${hits.length ? hit + 1 + '/' + hits.length : ''}</small>${btn('prev', icon(ChevronLeft, 18), '', 'Назад')}${btn('next', icon(ChevronRight, 18), '', 'Далее')}</form>
+  ${report.files.length > 1 ? '<div class="tabs extras">' + btn('global', 'Во всех файлах') + btn('compare', 'Сравнить') + '</div>' : ''}
   <div class="numbers" id="source"></div>
   <div class="actions">${btn('up', '← Строки')}${btn('goto', 'К строке')}${btn('down', 'Строки →')}</div>
   ${hint('Оригинал сохраняется как текст UTF-8. Нажмите на строку, чтобы скопировать её или открыть в декодере.')}`
@@ -313,7 +353,17 @@ function paintCode() {
     $('#source').innerHTML = current
       .map((row, j) => {
         const selected = row.i === line
-        const value = tokens?.[j] ?? esc(row.s)
+        let value = tokens?.[j] ?? esc(row.s)
+        if (selected && hits[hit]?.[0] === line && hits[hit][1] === row.a) {
+          const offset = hits[hit][2],
+            end = offset + pattern.length
+          value =
+            esc(row.s.slice(0, offset)) +
+            '<mark>' +
+            esc(row.s.slice(offset, end)) +
+            '</mark>' +
+            esc(row.s.slice(end))
+        }
         return `<div class="line ${selected ? 'sel' : ''}"><button data-a="snippet:${j}"><i>${row.i}</i><span>${value || ' '}</span></button>
       ${row.count > 1 ? `<div class="parts">${btn('part:' + j + ':-1', '‹')} Фрагмент ${row.a + 1}/${row.count} ${btn('part:' + j + ':1', '›')}</div>` : ''}</div>`
       })
@@ -343,7 +393,7 @@ function search(step) {
     for (let i = 0; i < lines.length && hits.length < 1000; i++) {
       let pos = 0
       while (hits.length < 1000 && (pos = lines[i].indexOf(term, pos)) >= 0) {
-        hits.push([i + 1, Math.floor(pos / 1800)])
+        hits.push([i + 1, Math.floor(pos / 1800), pos % 1800])
         pos += term.length
       }
     }
@@ -808,11 +858,123 @@ function detail(i) {
   )
 }
 
-async function action(key) {
+function comparison() {
+  function picker(name, label, n) {
+    return (
+      '<label class="picker">' +
+      label +
+      '<select id="' +
+      name +
+      '">' +
+      report.files
+        .map(
+          (f, i) =>
+            '<option value="' + i + '" ' + (n === i ? 'selected' : '') + '>' + esc(f.name) + '</option>',
+        )
+        .join('') +
+      '</select></label>'
+    )
+  }
+  show(
+    'Сравнение строк',
+    picker('before', 'До', file) +
+      picker('after', 'После', file === 0 ? 1 : 0) +
+      btn('runCompare', 'Сравнить', 'primary wide') +
+      '<div id="differences"></div>',
+  )
+}
+async function compareSelection() {
+  const output = $('#differences'),
+    a = Number($('#before').value),
+    b = Number($('#after').value)
+  if (a === b) {
+    output.innerHTML = hint('Выберите два разных файла.')
+    return
+  }
+  output.innerHTML = hint('Сравниваем файлы…')
+  try {
+    const { added, removed, rows } = await task({
+      cmd: 'diff',
+      before: report.files[a].text,
+      after: report.files[b].text,
+    })
+    output.innerHTML = rows.length
+      ? hint(
+          'Добавлено ' +
+            added +
+            ' · Удалено ' +
+            removed +
+            '. Нажмите для перехода к строке.' +
+            (added + removed > rows.length ? ' Показаны первые 160 строк.' : ''),
+        ) +
+        rows
+          .map((r) =>
+            btn(
+              'at:' + (r.side ? b : a) + ':' + r.line + ':' + r.column,
+              '<b>' + (r.side ? '+' : '−') + ' ' + r.line + '</b> ' + mono(r.sample || '↵'),
+              'result ' + (r.side ? 'added' : 'removed'),
+            ),
+          )
+          .join('')
+      : empty('Файлы совпадают.')
+  } catch (e) {
+    output.innerHTML = hint(e.message)
+  }
+}
+async function searchAll() {
+  const query = $('#query').value,
+    output = $('#results')
+  if (!query) return
+  output.innerHTML = hint('Идёт поиск…')
+  const rows = await task({ cmd: 'find', files: report.files.map((f) => f.text), query })
+  if ($('#query')?.value !== query) return
+  output.innerHTML = rows.length
+    ? hint('Совпадений ' + rows.length + (rows.length === 100 ? ' или больше' : '')) +
+      rows
+        .map((r) =>
+          btn(
+            'match:' + r.file + ':' + r.line + ':' + r.column,
+            '<b>' +
+              esc(report.files[r.file].name) +
+              ' · ' +
+              r.line +
+              ':' +
+              r.column +
+              '</b><br>' +
+              mono(r.sample),
+            'result',
+          ),
+        )
+        .join('')
+    : empty('Совпадений нет.')
+  output.querySelectorAll('button').forEach((button) => (button.dataset.query = query))
+}
+async function action(key, button) {
   const [a, k, j, c] = key.split(':'),
     i = Number(k),
     f = report.files[file]
   switch (a) {
+    case 'compare':
+      comparison()
+      break
+    case 'runCompare':
+      await compareSelection()
+      break
+    case 'global':
+      show(
+        'Поиск по исходникам',
+        '<form class="find" id="globalSearch"><input id="query" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="160" placeholder="Точный текст"><button>Найти</button></form><div id="results"></div>',
+      )
+      $('#query').value = $('#pattern').value
+      $('#query').focus()
+      if ($('#query').value) await searchAll()
+      break
+    case 'match':
+      selectFile(i, Number(j), Number(c))
+      pattern = button.dataset.query
+      hits = [[line, part, (Number(c) - 1) % 1800]]
+      go('code')
+      break
     case 'import':
       chooseFiles()
       break
@@ -979,6 +1141,7 @@ async function action(key) {
       break
     case 'reset':
       profile = { ...defaults }
+      persist()
       render()
       break
     case 'json':
@@ -990,10 +1153,11 @@ async function action(key) {
     case 'markers':
       show(
         'Мои маркеры',
-        hint(
-          'До 10 буквальных строк по 80 символов. По одной на строку. Действуют только в текущем отчёте.',
-        ) +
+        hint('До 10 буквальных строк по 80 символов. По одной на строку.') +
           `<textarea id="markers" spellcheck="false" rows="7" autocapitalize="off">${esc(markers.join('\n'))}</textarea>` +
+          '<label class="row">Запомнить на устройстве<input id="keep" type="checkbox" ' +
+          (keepMarkers ? 'checked' : '') +
+          '></label>' +
           btn('apply', 'Проверить заново', 'wide primary'),
       )
       break
@@ -1003,6 +1167,8 @@ async function action(key) {
         .map((s) => s.trim().slice(0, 80))
         .filter(Boolean)
         .slice(0, 10)
+      keepMarkers = $('#keep').checked
+      persist()
       await scan()
       go('overview')
       break
@@ -1039,7 +1205,7 @@ async function action(key) {
 document.addEventListener('click', (e) => {
   const button = e.target.closest('button[data-a]')
   if (button)
-    action(button.dataset.a).catch((err) => {
+    action(button.dataset.a, button).catch((err) => {
       if (modal.open) modal.close()
       toast('Ошибка. ' + String(err.message).slice(0, 120))
     })
@@ -1047,6 +1213,10 @@ document.addEventListener('click', (e) => {
 document.addEventListener('submit', (e) => {
   e.preventDefault()
   if (e.target.id === 'search') search(1)
+  if (e.target.id === 'globalSearch')
+    searchAll().catch((e) => {
+      if ($('#results')) $('#results').innerHTML = hint(e.message)
+    })
 })
 document.addEventListener('input', (e) => {
   const el = e.target
@@ -1076,11 +1246,13 @@ document.addEventListener('change', (e) => {
   if (el.id === 'device') {
     const { width, touch } = profiles[el.value]
     Object.assign(profile, { device: el.value, width, touch })
+    persist()
     render()
   }
   if (el.dataset.env) {
     profile[el.dataset.env] =
       el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : el.value
+    persist()
     $('#checks').innerHTML = checks()
     $('#comparison').innerHTML = modesPanel()
   }

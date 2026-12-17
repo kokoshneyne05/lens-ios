@@ -28,13 +28,13 @@ struct Inspection: Identifiable {
         self.section = section
     }
 
-    init(files: [Source]) throws {
+    init(files: [Source], section: String = "overview") throws {
         struct Input: Encodable {
             let kind = "files"
             let files: [Source]
         }
         let data = try JSONEncoder().encode(Input(files: files))
-        self.init(json: String(decoding: data, as: UTF8.self))
+        self.init(json: String(decoding: data, as: UTF8.self), section: section)
     }
 }
 

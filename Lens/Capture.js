@@ -31,11 +31,13 @@ if (resources.length === 1500) notes.push('Показаны первые 1 500 �
 // Use an inert document so copying nodes cannot trigger additional resource loads.
 const inert = document.implementation.createHTMLDocument('')
 const root = inert.importNode(document.documentElement, true)
+root.querySelectorAll('[data-lens-ui]').forEach((node) => node.remove())
 for (const n of root.querySelectorAll("input,textarea,option,meta[name*='token' i],iframe")) {
   for (const a of ['value', 'checked', 'selected', 'content', 'srcdoc']) n.removeAttribute(a)
   if (n.localName === 'textarea') n.textContent = ''
 }
 const raw = root.outerHTML
+if (typeof onlyHTML !== 'undefined' && onlyHTML) return raw.length > 2500000 ? '' : raw
 const html = raw.slice(0, 2500000)
 if (raw.length > html.length) notes.push('DOM обрезан до 2,5 млн символов.')
 const cached = []
@@ -142,19 +144,25 @@ async function guarded(label, work) {
     storage.notes.push(label + ' недоступно в этой вкладке.')
   }
 }
-const tasks = [
-  guarded('IndexedDB', async () => {
-    const databases = await indexedDB.databases()
-    for (const d of databases.slice(0, 20)) await inspectDB(d)
-  }),
-  guarded('Cache Storage', async () => {
-    for (const name of (await caches.keys()).slice(0, 12)) await inspectCache(name)
-  }),
-  guarded('Service Worker', async () => {
-    for (const reg of (await navigator.serviceWorker.getRegistrations()).slice(0, 30))
-      storage.workers.push({ scope: safeURL(reg.scope), script: safeURL(reg.active?.scriptURL || reg.scope) })
-  }),
-]
+const tasks =
+  typeof quickCode !== 'undefined' && quickCode
+    ? []
+    : [
+        guarded('IndexedDB', async () => {
+          const databases = await indexedDB.databases()
+          for (const d of databases.slice(0, 20)) await inspectDB(d)
+        }),
+        guarded('Cache Storage', async () => {
+          for (const name of (await caches.keys()).slice(0, 12)) await inspectCache(name)
+        }),
+        guarded('Service Worker', async () => {
+          for (const reg of (await navigator.serviceWorker.getRegistrations()).slice(0, 30))
+            storage.workers.push({
+              scope: safeURL(reg.scope),
+              script: safeURL(reg.active?.scriptURL || reg.scope),
+            })
+        }),
+      ]
 if (
   await Promise.race([
     Promise.all(tasks).then(() => false),
@@ -168,7 +176,7 @@ return JSON.stringify({
   html,
   resources,
   journal,
-  storage,
+  storage: tasks.length ? storage : null,
   cached,
   notes,
 })

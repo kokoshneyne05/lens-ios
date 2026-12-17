@@ -671,3 +671,45 @@ article .l1 {
     font-size: 11px;
   }
 }
+.extras {
+  margin: 8px 0;
+}
+mark {
+  background: #ffdf72;
+  color: #131b23;
+  border-radius: 2px;
+}
+dialog .result {
+  display: block;
+  width: 100%;
+  margin: 6px 0;
+  padding: 10px 12px;
+  text-align: left;
+  background: #202e40;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.result b {
+  font-size: 12px;
+  color: #a2c6fc;
+}
+.result code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+dialog .result.removed {
+  background: #40252d;
+}
+.removed b {
+  color: #ffa3a7;
+}
+dialog .result.added {
+  background: #123a30;
+}
+.added b {
+  color: #73efbe;
+}
+dialog .picker {
+  margin-bottom: 8px;
+}

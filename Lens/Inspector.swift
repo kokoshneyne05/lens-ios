@@ -64,8 +64,9 @@ private final class InspectorModel: NSObject, ObservableObject, WKNavigationDele
             defer { busy = false }
             do {
                 _ = try await webView.callAsyncJavaScript(
-                    "await window.begin(payload, section); return true;",
-                    arguments: ["payload":report.json, "section":report.section], in: nil, in: .page)
+                    "await window.begin(payload, section, saved); return true;",
+                    arguments: ["payload":report.json, "section":report.section,
+                                "saved":UserDefaults.standard.string(forKey: "Lens.inspector.v2") ?? "{}"], in: nil, in: .page)
             } catch { message = error.localizedDescription }
         }
     }
@@ -88,6 +89,11 @@ private final class InspectorModel: NSObject, ObservableObject, WKNavigationDele
               message.webView === web, let obj = message.body as? [String:String] else { return }
         do {
             switch obj["action"] {
+            case "preferences":
+                guard let content = obj["body"], content.utf8.count <= 8192,
+                      let json = try? JSONSerialization.jsonObject(with: Data(content.utf8)),
+                      let map = json as? [String:Any], Set(map.keys).isSubset(of: ["profile", "markers"]) else { return }
+                UserDefaults.standard.set(content, forKey: "Lens.inspector.v2")
             case "save":
                 guard let content = obj["body"], let ext = obj["ext"] else { return }
                 let data: Data
@@ -133,9 +139,32 @@ private struct LocalInspector: UIViewRepresentable {
     }
 }
 
+private struct TextSource: UIViewRepresentable {
+    let source: String
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        view.isEditable = false
+        view.isSelectable = true
+        view.isFindInteractionEnabled = true
+        view.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 20, right: 10)
+        view.text = source
+        return view
+    }
+    func updateUIView(_ view: UITextView, context: Context) {}
+}
+
 struct InspectorScreen: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model: InspectorModel
+    @State private var plain = false
+
+    private var plainSource: String {
+        guard let decoded = try? JSONSerialization.jsonObject(with: Data(model.report.json.utf8)),
+              let payload = decoded as? [String:Any] else { return "" }
+        if let html = payload["html"] as? String { return html }
+        return (payload["files"] as? [[String:Any]])?.first?["text"] as? String ?? ""
+    }
 
     init(report: Inspection) {
         _model = StateObject(wrappedValue: InspectorModel(report: report))
@@ -147,6 +176,9 @@ struct InspectorScreen: View {
                 Label("Lens", systemImage: "viewfinder.circle.fill").font(.headline).foregroundStyle(Color.lens)
                 Text("Инспектор").font(.subheadline).foregroundStyle(.secondary)
                 Spacer()
+                if model.report.section == "code" {
+                    Button("Текст") { plain = true }
+                }
                 Button("Готово") { dismiss() }.font(.headline)
             }.padding(.horizontal).frame(height: 50)
             Divider()
@@ -156,6 +188,15 @@ struct InspectorScreen: View {
             }
         }
         .background(Color.coal)
+        .sheet(isPresented: $plain) {
+            NavigationStack {
+                TextSource(source: plainSource)
+                    .navigationTitle("Снимок · текст").navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("Готово") { plain = false } }
+                    }
+            }
+        }
         .sheet(item: $model.export) { SharePanel(item: $0) }
         .alert("Инспектор", isPresented: Binding(get: { model.message != nil },
                                                 set: { if !$0 { model.message = nil } })) {

@@ -148,3 +148,28 @@ test('schema and events are minimized and normalized', () => {
   assert.equal(r.journal[0].url, 'https://demo.test/a.js')
   assert.doesNotMatch(JSON.stringify(summary(r)), /private=123|private-value/)
 })
+
+test('local source map imports only embedded files, without lookups or paths', () => {
+  const map = {
+    version: 3,
+    sources: ['https://lab.test/src/a.js?q=s', '../../empty.js', 'b.css'],
+    sourcesContent: ['const yo=42', null, 'p{color:red}'],
+  }
+  const f = { name: 'index.js.map', text: JSON.stringify(map) }
+  const r = analyze({ kind: 'files', files: [f] })
+  assert.deepEqual(
+    r.files.map((x) => x.name),
+    ['index.js.map', 'a.js', 'b.css'],
+  )
+  assert.equal(r.files[1].role, 'map')
+  assert.equal(r.entries.length, 0)
+  const index = JSON.stringify({ version: 3, sections: [{ map }, { url: 'https://lab.test/foo.map' }] })
+  assert.equal(analyze({ kind: 'files', files: [{ ...f, text: index }] }).files.length, 3)
+  assert.equal(analyze({ kind: 'files', files: [{ ...f, role: 'source' }] }).files.length, 1)
+})
+test('a DOM comparison does not imply network requests', () => {
+  const f = { role: 'dom', name: 'test.html', text: '<h1>demo</h1>', url: 'https://lab.test/' }
+  const r = analyze({ kind: 'files', files: [f, f] })
+  assert.equal(r.entries.length, 0)
+  assert.equal(r.files.length, 2)
+})

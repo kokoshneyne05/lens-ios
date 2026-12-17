@@ -1,3 +1,4 @@
+import { compare, searchFiles } from './compare.js'
 import { analyze, decode } from './analysis.js'
 import beautify from 'js-beautify/js/lib/beautifier.js'
 import hljs from 'highlight.js/lib/core'
@@ -10,6 +11,8 @@ for (const [type, def] of Object.entries({ JS: js, HTML: html, CSS: css, JSON: j
 self.onmessage = async ({ data: d }) => {
   try {
     let result
+    if (d.cmd === 'diff') result = compare(d.before, d.after)
+    if (d.cmd === 'find') result = searchFiles(d.files, d.query)
     if (d.cmd === 'scan') result = analyze(d.input, d.markers)
     if (d.cmd === 'decode') result = await decode(d.mode, d.value)
     if (d.cmd === 'format') {

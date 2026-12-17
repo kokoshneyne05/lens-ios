@@ -106,4 +106,35 @@ with sync_playwright() as pw:
     assert 'response' in page.locator('#source').inner_text()
     assert not errors,errors
     print('ZIP export, native message format and independent GET result OK')
+    tap('page:env')
+    page.select_option('#device','iPad')
+    tap('markers')
+    page.fill('#markers','example')
+    page.check('#keep')
+    tap('apply')
+    page.wait_for_selector('dialog',state='hidden')
+    config=page.evaluate('window.saved.at(-1)')
+    assert config['action']=='preferences'
+    assert json.loads(config['body'])['markers']==['example']
+    files={'kind':'files','files':[{'name':'До.html','text':'<p>Before</p>\n<main>old</main>'},
+        {'name':'После.html','text':'<p>Before</p>\n<main>new <img onerror=window.pwned=1 src="https://invalid.test/x"></main>'}]}
+    page.evaluate('d=>window.begin(JSON.stringify(d[0]),"compare",d[1])',[files,config['body']])
+    assert page.locator('dialog .result.added').count()==1
+    assert 'old' in page.locator('dialog .result.removed').inner_text()
+    assert page.locator('dialog img').count()==0
+    page.locator('dialog .result.added').tap()
+    assert 'new' in page.locator('.line.sel').inner_text()
+    tap('global')
+    page.fill('#query','Before')
+    page.locator('dialog form button').tap()
+    expect(page.locator('dialog .result')).to_have_count(2)
+    page.locator('dialog .result').first.tap()
+    assert page.locator('#source mark').inner_text()=='Before'
+    assert page.locator('#files').input_value()=='0'
+    tap('page:env')
+    assert page.locator('#device').input_value()=='iPad'
+    tap('markers')
+    assert page.locator('#markers').input_value()=='example' and page.locator('#keep').is_checked()
+    assert not page.evaluate('!!window.pwned') and not requests and not errors,(requests,errors)
+    print('Diff, literal search, safe markup, preferences bridge and marker restoration OK')
     browser.close()
