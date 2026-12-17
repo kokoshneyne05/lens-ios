@@ -11,7 +11,47 @@ struct PreferencesTest {
         let old = #"{"javaScript":false,"includeCache":true,"remoteInspector":false,"blockThirdParty":true,"zoom":120,"modules":["links"]}"#
         store.set(Data(old.utf8), forKey: "Lens.browser.v2")
         let migrated = BrowserPreferences.read(from: store)
-        precondition(migrated.zoom == 120 && !migrated.allowHTTP && !migrated.externalLinks && migrated.modules.contains("links"))
+        precondition(migrated.zoom == 120 && migrated.allowHTTP && migrated.externalLinks && migrated.modules.contains("links"))
+        precondition(migrated.telegram && migrated.navigation == .inside && migrated.downloads && migrated.pwaSession == .temporary)
+        var policy = migrated
+        let bot = URL(string: "https://t.me/ExampleBot?start=launch_21%2Dabc")!
+        precondition(TelegramLink.appFallback(bot)?.absoluteString == "tg://resolve?domain=ExampleBot&start=launch_21%2Dabc")
+        precondition(TelegramLink.username(bot) == "ExampleBot")
+        func route(_ raw: String, trusted: Bool = true, clicked: Bool = false, main: Bool = true) -> LinkAction {
+            LinkAction.route(URL(string: raw)!, preferences: policy, pwa: true, trustedFrame: trusted, clicked: clicked, main: main)
+        }
+        for link in ["tg://resolve?domain=ExampleBot&start=login", "tg:resolve?domain=ExampleBot",
+                     bot.absoluteString, "https://telegram.me/ExampleBot?start=x"] {
+            precondition(route(link) == .telegram, link)
+            precondition(route(link, clicked: true) == .telegram)
+            precondition(route(link, trusted: false) == .denied)
+        }
+        precondition(route("tg://resolve?domain=ExampleBot", main: false) == .telegram)
+        precondition(route("https://t.me/ExampleBot", main: false) == .normal)
+        precondition(route("https://oauth.telegram.org/auth?bot_id=1") == .login)
+        for link in ["https://t.me.bad.test/path", "https://t.me:8080/a", "https://user@t.me/a",
+                     "https://test.test/t.me", "https://oauth.telegram.org.evil.test/", "http://t.me/"] {
+            precondition(TelegramLink.classify(URL(string: link)!) == nil, link)
+        }
+        for link in ["https://t.me/ExampleBot?domain=other&start=abc", "https://t.me/ExampleBot/path?start=abc"] {
+            precondition(TelegramLink.appFallback(URL(string: link)!) == nil)
+        }
+        policy.telegramRedirects = false
+        precondition(route(bot.absoluteString) == .denied)
+        precondition(route(bot.absoluteString, clicked: true) == .telegram)
+        policy.telegram = false
+        precondition(route(bot.absoluteString, clicked: true) == .denied)
+        policy.allowHTTP = false
+        policy.externalLinks = false
+        policy.automaticWindows = false
+        policy.navigation = .browser
+        precondition(route("https://other.test/") == .browser)
+        policy.pwaSession = .saved
+        policy.popups = false
+        policy.linkLog = true
+        policy.downloads = false
+        policy.save(to: store)
+        precondition(BrowserPreferences.read(from: store) == policy)
         settings.allowHTTP = true
         settings.externalLinks = true
         settings.javaScript = false

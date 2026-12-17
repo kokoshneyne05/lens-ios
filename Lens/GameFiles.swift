@@ -1,0 +1,140 @@
+import Foundation
+
+struct Game: Codable, Identifiable {
+    let id: UUID
+    let name: String
+    let page: String
+    var files: [GameFile] = []
+    var resources: [GameResource] = []
+    var limited = false
+
+    init(name: String, page: URL?) {
+        self.id = UUID()
+        self.name = GameFiles.safeName(name, fallback: "Игра")
+        self.page = GameFiles.source(page)
+    }
+}
+
+struct GameFile: Codable, Identifiable {
+    var id = UUID()
+    let filename: String
+    let page: String
+    let original: String
+    let final: String
+    let redirects: [String]
+    let method: String
+    let mime: String
+    let bytes: Int64
+    var saved = Date()
+}
+
+// Intentionally omit response bodies, headers, query strings and cookies.
+struct GameResource: Codable, Identifiable {
+    let id: String
+    let page: String
+    let url: String
+    let source: String
+    let transport: String
+    let delivery: String
+    let worker: Bool
+    let bytes: Int64?
+    let transferred: Int64?
+    let status: Int?
+    let duration: Int
+    let timestamp: Double
+}
+
+struct GameBatch: Decodable {
+    let resources: [GameResource]
+    let limited: Bool
+}
+
+enum GameFiles {
+    static let maximum = 5000
+    static var root: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("LensGames", isDirectory: true)
+    }
+
+    static func canDownload(_ url: URL, allowHTTP: Bool) -> Bool {
+        Documents.webPage(url, allowHTTP: allowHTTP) || url.scheme == "blob"
+    }
+
+    static func source(_ url: URL?) -> String {
+        guard let url else { return "" }
+        if url.scheme == "blob" { return "blob:" }
+        return Documents.webPage(url, allowHTTP: true) ? Documents.redacted(url) : ""
+    }
+
+    static func safeName(_ input: String, fallback: String) -> String {
+        let invalid = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:*?\"<>|"))
+        let cleaned = input.components(separatedBy: invalid).joined(separator: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        var result = ""
+        for char in cleaned {
+            if result.utf8.count + char.utf8.count > 140 { break }
+            result.append(char)
+        }
+        return result.isEmpty ? fallback : result
+    }
+
+    static func directory(_ game: Game, root: URL = root) -> URL {
+        root.appendingPathComponent(game.id.uuidString, isDirectory: true)
+            .appendingPathComponent(safeName(game.name, fallback: "Игра"), isDirectory: true)
+    }
+
+    static func destination(_ filename: String, in directory: URL, reserved: Set<String>) -> URL {
+        let name = safeName(filename, fallback: "download.bin")
+        let path = name as NSString
+        let ext = path.pathExtension.isEmpty ? "" : "." + path.pathExtension
+        var n = 1
+        while true {
+            let item = n == 1 ? name : path.deletingPathExtension + " (\(n))" + ext
+            let url = directory.appendingPathComponent(item)
+            if item.lowercased() != "manifest.json", !reserved.contains(item.lowercased()),
+               !FileManager.default.fileExists(atPath: url.path) { return url }
+            n += 1
+        }
+    }
+
+    static func merge(_ batch: GameBatch, into game: inout Game) {
+        var seen = Set(game.resources.map(\.id))
+        if batch.limited { game.limited = true }
+        for item in batch.resources where seen.insert(item.id).inserted {
+            if game.resources.count >= maximum { game.limited = true; break }
+            game.resources.append(item)
+        }
+    }
+
+    static func write(_ game: Game, root: URL = root) throws {
+        let directory = directory(game, root: root)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        #if os(iOS)
+        var folder = root
+        var props = URLResourceValues()
+        props.isExcludedFromBackup = true
+        try folder.setResourceValues(props)
+        #endif
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(game).write(to: directory.appendingPathComponent("manifest.json"), options: .atomic)
+    }
+
+    static func read(root: URL = root) -> [Game] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let dirs = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        return dirs.compactMap { base -> Game? in
+            guard let uuid = UUID(uuidString: base.lastPathComponent),
+                  let folders = try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)
+            else { return nil }
+            for folder in folders {
+                if let data = try? Data(contentsOf: folder.appendingPathComponent("manifest.json")),
+                   let game = try? decoder.decode(Game.self, from: data), game.id == uuid,
+                   game.name == folder.lastPathComponent { return game }
+            }
+            return nil
+        }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+}

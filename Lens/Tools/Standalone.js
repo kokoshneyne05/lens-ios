@@ -1,6 +1,7 @@
-// Body of an explicit, origin-scoped display-mode preview in a separate tab.
+// Body of an configurable display-mode preview in a separate tab.
 // No changes to permissions, touch/sensor data, identity or persistence.
-if (self !== top || location.origin !== new URL(lensPreviewURL).origin) return
+const acrossSites = typeof lensAllSites !== 'undefined' && lensAllSites && /^https?:$/.test(location.protocol)
+if (self !== top || (!acrossSites && location.origin !== new URL(lensPreviewURL).origin)) return
 const display = /\(\s*display-mode\s*:\s*([a-z-]+)\s*\)/gi
 const project = (s) =>
   String(s).replace(display, (_, value) =>

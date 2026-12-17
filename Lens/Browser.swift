@@ -5,7 +5,7 @@ import WebKit
 final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDelegate, WKUIDelegate {
     let id = UUID()
     let web: WKWebView
-    private let world = WKContentWorld.world(name: "Lens.Inspection")
+    let world = WKContentWorld.world(name: "Lens.Inspection")
     private var observations: [NSKeyValueObservation] = []
     @Published var location = ""
     @Published var title = "Новая вкладка"
@@ -28,21 +28,36 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
     @Published var addonLabel: String?
     private var addonContext: AnyObject?
     private var addonDirectory: AddonDirectory?
-    @Published var externalURL: URL?
+    @Published var departure: OutsideLink?
+    @Published var loginWindow: LoginWindow?
+    @Published var linkNotes: [LinkNote] = []
+    @Published var pendingFile: Transfer?
+    @Published var selectedGame: UUID?
+    @Published var trackingGame = false
+    var recordingID = UUID()
+    var captureTask: Task<Void, Never>?
+    let sessionMode: PWASession
     @Published var message: String?
     @Published var busy = false
     @Published var inspection: Inspection?
     @Published private(set) var baseline: Source?
-    private var documentID = UUID()
+    var documentID = UUID()
     private var requests: Task<Void, Never>?
 
-    init(preview: URL? = nil) {
+    init(preview: URL? = nil, parentStore: WKWebsiteDataStore? = nil) {
         previewURL = preview
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
+        let saved = BrowserPreferences.read()
+        let mode = preview == nil ? PWASession.temporary : saved.pwaSession
+        sessionMode = mode == .fromTab && parentStore == nil ? .temporary : mode
+        switch sessionMode {
+        case .temporary: config.websiteDataStore = .nonPersistent()
+        case .fromTab: config.websiteDataStore = parentStore ?? .nonPersistent()
+        case .saved: config.websiteDataStore = .default()
+        }
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = .all
-        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        config.preferences.javaScriptCanOpenWindowsAutomatically = saved.automaticWindows
         #if compiler(>=6.1)
         if #available(iOS 18.4, *) {
             let options = WKWebExtensionController.Configuration.nonPersistent()
@@ -84,7 +99,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
         progress = web.estimatedProgress
     }
 
-    private static func tool(_ name: String) -> String? {
+    static func tool(_ name: String) -> String? {
         Bundle.main.url(forResource: name, withExtension: "js", subdirectory: "Tools")
             .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
     }
@@ -111,7 +126,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
         }
         if let previewURL, let source = Self.tool("Standalone"),
            let encoded = try? JSONEncoder().encode(previewURL.absoluteString) {
-            let code = "(() => {const lensPreviewURL=" + String(decoding: encoded, as: UTF8.self) + ";\n" + source + "\n})();"
+            let code = "(() => {const lensAllSites=" + (preferences.navigation == .inside ? "true" : "false") + ";const lensPreviewURL=" + String(decoding: encoded, as: UTF8.self) + ";\n" + source + "\n})();"
             controller.addUserScript(WKUserScript(source: code, injectionTime: .atDocumentStart,
                                                   forMainFrameOnly: true, in: .page))
         }
@@ -121,9 +136,15 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
         let previous = preferences
         preferences = value
         if save { preferences.save() }
+        if !value.linkLog { linkNotes.removeAll() }
+        if loginWindow?.general == true {
+            if !value.popups { closeLogin() }
+        } else if !value.telegram || !value.telegramWindow { closeLogin() }
+        if !value.downloads { endRecording() }
         web.pageZoom = CGFloat(value.zoom) / 100
         web.isInspectable = value.remoteInspector
-        if previous.modules != value.modules {
+        web.configuration.preferences.javaScriptCanOpenWindowsAutomatically = value.automaticWindows
+        if previous.modules != value.modules || previous.navigation != value.navigation {
             registerScripts()
             applyModules()
         }
@@ -231,15 +252,19 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
 
     func open(_ raw: String) {
         do {
+            if let url = URL(string: raw), TelegramLink.classify(url) == .app, preferences.telegram {
+                offer(url, action: .telegram)
+                return
+            }
             if let external = try Documents.external(raw) {
-                guard previewURL == nil, preferences.externalLinks else {
-                    throw LensError("Откройте обычную вкладку и включите «Настройки → Внешние ссылки».")
+                guard preferences.externalLinks else {
+                    throw LensError("Включите «Настройки → Внешние ссылки».")
                 }
-                externalURL = external
+                offer(external, action: .normal)
                 return
             }
             let url = try Documents.address(raw, allowHTTP: preferences.allowHTTP)
-            if let previewURL, !Documents.sameOrigin(previewURL, url) {
+            if let previewURL, preferences.navigation != .inside, !Documents.sameOrigin(previewURL, url) {
                 throw LensError("Откройте другой сайт в обычной вкладке.")
             }
             location = url.absoluteString
@@ -441,38 +466,89 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
             decisionHandler(.cancel, preferences)
             return
         }
-        guard Documents.webPage(url, allowHTTP: self.preferences.allowHTTP) ||
+        let clicked = navigationAction.navigationType == .linkActivated
+        let trustedSource = trusted(navigationAction.sourceFrame)
+        let popup = navigationAction.targetFrame == nil
+        let settings = self.preferences
+        let outside = previewURL.map { !Documents.sameOrigin($0, url) } ?? false
+        if popup && url.absoluteString == "about:blank" && trustedSource && (settings.popups || (settings.telegram && settings.telegramWindow)) {
+            decisionHandler(.allow, preferences)
+            return
+        }
+        // Run this before the PWA origin check, including script-driven deep links.
+        if (web.url != nil || previewURL != nil) && (outside || TelegramLink.classify(url) != nil) {
+            let action = LinkAction.route(url, preferences: settings, pwa: outside, trustedFrame: trustedSource,
+                                          clicked: clicked, main: main)
+            switch action {
+            case .telegram, .browser:
+                decisionHandler(.cancel, preferences)
+                offer(url, action: action)
+                return
+            case .login:
+                if popup {
+                    decisionHandler(.allow, preferences)
+                } else {
+                    decisionHandler(.cancel, preferences)
+                    let config = WKWebViewConfiguration()
+                    config.websiteDataStore = web.configuration.websiteDataStore
+                    if let window = login(config, popup: false) { window.web.load(navigationAction.request) }
+                    else { message = "Для окна входа требуется сайт HTTPS." }
+                }
+                return
+            case .denied:
+                decisionHandler(.cancel, preferences)
+                recordLink("Telegram · остановлено правилами входа")
+                if main { message = "Проверьте «Настройки → Вход через Telegram» или нажмите ссылку на странице вручную." }
+                return
+            case .normal: break
+            }
+        }
+        if main && navigationAction.shouldPerformDownload && trustedSource && settings.downloads &&
+            GameFiles.canDownload(url, allowHTTP: settings.allowHTTP) {
+            decisionHandler(.download, preferences)
+            return
+        }
+        guard Documents.webPage(url, allowHTTP: settings.allowHTTP) ||
                 (!main && ["about", "data", "blob"].contains(url.scheme ?? "")) else {
             decisionHandler(.cancel, preferences)
-            if main, previewURL == nil, navigationAction.sourceFrame.isMainFrame,
-               navigationAction.navigationType == .linkActivated, self.preferences.externalLinks,
-               let external = try? Documents.external(url.absoluteString) {
-                externalURL = external
+            if main, navigationAction.sourceFrame.isMainFrame, settings.externalLinks, let external = try? Documents.external(url.absoluteString) {
+                offer(external, action: .normal)
             } else if main {
+                recordLink("Заблокирована схема · " + String((url.scheme ?? "").prefix(30)))
                 message = url.scheme == "http" ? "Включите «Настройки → Разрешить HTTP»." :
-                    "Переход остановлен. Для внешних ссылок используйте обычную вкладку и настройки."
+                    "Ссылка не разрешена. Проверьте раздел «Протоколы» в настройках."
             }
             return
         }
-        if main, let previewURL, !Documents.sameOrigin(previewURL, url) {
-            message = "Переход за пределы сайта остановлен. Откройте ссылку в обычной вкладке."
+        if main && outside && settings.navigation != .inside {
+            recordLink("Переход за пределы PWA остановлен")
+            message = "Внешний переход остановлен. Выберите «Настройки → Переходы PWA → Все сайты»."
             decisionHandler(.cancel, preferences)
             return
         }
-        if navigationAction.targetFrame == nil {
-            decisionHandler(.cancel, preferences)
-            if navigationAction.navigationType == .linkActivated { webView.load(navigationAction.request) }
+        if popup {
+            decisionHandler(settings.popups ? .allow : .cancel, preferences)
+            if !settings.popups { recordLink("Новые окна отключены") }
             return
         }
+        if main && outside { recordLink("Переход внутри PWA · " + (url.host ?? "")) }
         decisionHandler(.allow, preferences)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
                  decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void) {
         if navigationResponse.isForMainFrame {
+            let response = navigationResponse.response
+            let disposition = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
+            if preferences.downloads, let url = response.url,
+               GameFiles.canDownload(url, allowHTTP: preferences.allowHTTP),
+               !navigationResponse.canShowMIMEType || disposition?.lowercased().hasPrefix("attachment") == true {
+                decisionHandler(.download)
+                return
+            }
             guard let url = navigationResponse.response.url,
                   Documents.webPage(url, allowHTTP: preferences.allowHTTP),
-                  previewURL.map({ Documents.sameOrigin($0, url) }) ?? true else {
+                  preferences.navigation == .inside || (previewURL.map({ Documents.sameOrigin($0, url) }) ?? true) else {
                 message = "Конечный адрес не разрешён в этой вкладке."
                 decisionHandler(.cancel)
                 return
@@ -484,11 +560,14 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         documentID = UUID()
         baseline = nil
+        departure = nil
+        closeLogin()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         sync()
         applyModules()
+        if trackingGame { scheduleCapture() }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
@@ -499,7 +578,10 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
     }
 
     private func failed(_ error: Error) {
-        if (error as NSError).code != NSURLErrorCancelled { message = error.localizedDescription }
+        let failure = error as NSError
+        if failure.code != NSURLErrorCancelled && !(failure.domain == "WebKitErrorDomain" && failure.code == 102) {
+            message = error.localizedDescription
+        }
         sync()
     }
 

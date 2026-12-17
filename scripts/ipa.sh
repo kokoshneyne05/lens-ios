@@ -10,7 +10,7 @@ xcodebuild -project Lens.xcodeproj -scheme Lens -configuration Release \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
   DEVELOPMENT_TEAM="" COMPILER_INDEX_STORE_ENABLE=NO ONLY_ACTIVE_ARCH=NO build
 app="$work/DerivedData/Build/Products/Release-iphoneos/Lens.app"
-for name in Lens Info.plist PrivacyInfo.xcprivacy Capture.js Tools/Observe.js Tools/Traffic.js Tools/Standalone.js Tools/Status.js Tools/Modules.js Tools/Workbench.js Tools/Outline/manifest.json Tools/Outline/outline.css Inspector/index.html Inspector/inspector.js Inspector/style.css Assets.car; do
+for name in Lens Info.plist PrivacyInfo.xcprivacy Capture.js Tools/Observe.js Tools/Traffic.js Tools/GameLog.js Tools/Blur.js Tools/Standalone.js Tools/Status.js Tools/Modules.js Tools/Workbench.js Tools/Outline/manifest.json Tools/Outline/outline.css Inspector/index.html Inspector/inspector.js Inspector/style.css Assets.car; do
   test -s "$app/$name" || { echo "Missing bundle resource $name"; exit 1; }
 done
 plutil -lint "$app/Info.plist"

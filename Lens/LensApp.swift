@@ -26,6 +26,9 @@ private struct Tabs: View {
     private func close(_ item: BrowserTab) {
         let focused = tabs[min(active, tabs.count - 1)].id
         let returnTo = item.id == focused ? parents[item.id] : focused
+        item.endRecording()
+        item.closeLogin()
+        if let file = item.pendingFile { GameLibrary.shared.cancel(file) }
         item.cancel()
         item.web.stopLoading()
         tabs.removeAll { $0.id == item.id }
@@ -36,7 +39,10 @@ private struct Tabs: View {
 
     private func add(_ url: URL? = nil, from tab: BrowserTab) {
         guard tabs.count < 8 else { tab.message = "Закройте одну из восьми вкладок."; return }
-        let next = BrowserTab(preview: url)
+        let inherit = url.flatMap { target in
+            tab.web.url.map { tab.live && Documents.sameOrigin($0, target) }
+        } ?? false
+        let next = BrowserTab(preview: url, parentStore: inherit ? tab.web.configuration.websiteDataStore : nil)
         parents[next.id] = tab.id
         tabs.append(next)
         active = tabs.count - 1
@@ -88,7 +94,7 @@ private struct Tabs: View {
 }
 
 private enum Panel: String, Identifiable {
-    case settings, modules, standalone, share
+    case settings, modules, standalone, share, downloads
     var id: String { rawValue }
 }
 
@@ -133,6 +139,12 @@ private struct BrowserScreen: View {
                     }.padding(.horizontal, 10).padding(.vertical, 5)
                 }
                 if tab.loading { ProgressView(value: tab.progress).progressViewStyle(.linear) }
+                if tab.trackingGame {
+                    Button { panel = .downloads } label: {
+                        Label("Идёт запись · " + (GameLibrary.shared.game(tab.selectedGame)?.name ?? "Загрузки"), systemImage: "record.circle")
+                            .font(.footnote.bold()).lineLimit(1).padding(7)
+                    }
+                }
                 BrowserSurface(web: tab.web)
                 if finding { findBar }
             } else { home }
@@ -153,11 +165,15 @@ private struct BrowserScreen: View {
                 }.padding(28).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
             }
         }
+        .overlay {
+            if let login = tab.loginWindow { LoginSurface(login: login).id(ObjectIdentifier(login)) }
+        }
         .fullScreenCover(item: $tab.inspection) { InspectorScreen(report: $0, tab: tab) }
         .sheet(item: $panel, onDismiss: {
             if let url = pendingLaunch { pendingLaunch = nil; launch(url) }
         }) { activePanel in
             switch activePanel {
+            case .downloads: DownloadsPanel(tab: tab)
             case .settings: Options(tab: tab, modules: false)
             case .modules: Options(tab: tab, modules: true)
             case .standalone: AppPreviewPanel(tab: tab) { url in pendingLaunch = url; panel = nil }
@@ -177,16 +193,18 @@ private struct BrowserScreen: View {
         .alert("Lens", isPresented: Binding(get: { tab.message != nil }, set: { if !$0 { tab.message = nil } })) {
             Button("Закрыть", role: .cancel) {}
         } message: { Text(tab.message ?? "") }
-        .alert("Передать адрес другому приложению?", isPresented: Binding(get: { tab.externalURL != nil },
-            set: { if !$0 { tab.externalURL = nil } }), presenting: tab.externalURL) { url in
-            Button("Передать") {
-                UIApplication.shared.open(url, options: [:]) { opened in
-                    if !opened { tab.message = "iOS не нашла приложение для этой ссылки." }
-                }
-            }
-            Button("Отмена", role: .cancel) {}
-        } message: { url in
-            Text("Приложение получит весь адрес, включая параметры. Lens не увидит дальнейший трафик.\n\n" + url.absoluteString)
+        .alert(tab.departure?.title ?? "Внешняя ссылка", isPresented: Binding(get: { tab.departure != nil },
+            set: { if !$0 { tab.departure = nil } }), presenting: tab.departure) { link in
+            Button("Открыть") { tab.leave(link) }
+            Button("Отмена", role: .cancel) { tab.recordLink("Отмена пользователем") }
+        } message: { link in Text(link.description) }
+        .alert("Сохранить файл?", isPresented: Binding(get: { tab.pendingFile != nil },
+            set: { if !$0 { tab.pendingFile = nil } }), presenting: tab.pendingFile) { file in
+            Button("Сохранить") { GameLibrary.shared.accept(file) }
+            Button("Отмена", role: .cancel) { GameLibrary.shared.cancel(file) }
+        } message: { file in
+            Text(file.name + "\nПапка · " + (GameLibrary.shared.game(file.gameID)?.name ?? tab.web.url?.host ?? "Загрузки") +
+                "\nИсточник · " + (file.response?.url?.host ?? "Страница"))
         }
         .alert("Закрепить на стартовой странице?", isPresented: $pinNotice) {
             Button("Сохранить") {
@@ -282,7 +300,9 @@ private struct BrowserScreen: View {
                 }
                 Text("Инструменты").font(.headline)
                 VStack(spacing:0) {
-                    row("Расширения","10 встроенных · включено \(tab.preferences.modules.count)","puzzlepiece.extension"){ panel = .modules }
+                    row("Расширения","Blur · 10 переключателей · включено \(tab.preferences.modules.count)","puzzlepiece.extension"){ panel = .modules }
+                    Divider().padding(.leading,50)
+                    row("Загрузки", "Папки игр, источники и экспорт ZIP", "arrow.down.circle") { panel = .downloads }
                     Divider().padding(.leading,50)
                     row("Открыть файлы","HAR, PCAP, PCAPNG, CSV, HTML, JS, CSS, JSON…","folder"){ importFiles = true }
                     Divider().padding(.leading,50)
@@ -364,6 +384,10 @@ private struct BrowserScreen: View {
     }
     private var more: some View {
         Menu {
+            Button { panel = .downloads } label: { Label("Загрузки", systemImage: "arrow.down.circle") }
+            if tab.isGameCloud {
+                Button { tab.openBlur() } label: { Label("Blur · ZIP", systemImage: "doc.zipper") }
+            }
             Section("Инспектор") {
                 Button { tab.inspect() } label: { Label("Полный снимок",systemImage:"viewfinder") }
                 if tab.web.url?.scheme == "https" {
@@ -423,7 +447,63 @@ private struct BrowserScreen: View {
 private struct Options: View {
     @ObservedObject var tab: BrowserTab
     let modules: Bool
+    @State private var clearSaved = false
+    @State private var cleared = false
     @Environment(\.dismiss) var dismiss
+
+    @ViewBuilder private var accessOptions: some View {
+        Section {
+            Toggle("Открывать Telegram", isOn: setting(\.telegram))
+            Toggle("Переходы из скриптов", isOn: setting(\.telegramRedirects)).disabled(!tab.preferences.telegram)
+            Toggle("Окно авторизации", isOn: setting(\.telegramWindow)).disabled(!tab.preferences.telegram)
+            Toggle("Журнал переходов", isOn: setting(\.linkLog))
+            if tab.preferences.linkLog {
+                NavigationLink("События этой вкладки · \(tab.linkNotes.count)") {
+                    List {
+                        if tab.linkNotes.isEmpty { Text("Переходов пока нет.") }
+                        ForEach(tab.linkNotes) { note in
+                            VStack(alignment: .leading) {
+                                Text(note.text)
+                                Text(note.time, style: .time).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Button("Очистить") { tab.linkNotes.removeAll() }
+                    }.navigationTitle("Переходы")
+                }
+            }
+        } header: { Text("Вход через Telegram") } footer: {
+            Text("При переходе подтвердите запуск приложения, затем вернитесь в эту вкладку. Журнал хранит последние 25 решений в памяти без путей и параметров входа.")
+        }
+        Section {
+            Picker("Переходы PWA", selection: setting(\.navigation)) {
+                Text("Все сайты").tag(PWANavigation.inside)
+                Text("В браузере iOS").tag(PWANavigation.browser)
+                Text("Только этот сайт").tag(PWANavigation.restricted)
+            }
+            Toggle("Новые окна", isOn: setting(\.popups))
+            Toggle("Окна из скриптов", isOn: setting(\.automaticWindows))
+            Picker("Сеанс PWA", selection: setting(\.pwaSession)) {
+                ForEach(PWASession.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            if tab.previewURL != nil { Text("Текущий сеанс · " + tab.sessionMode.title).font(.footnote) }
+            Button("Очистить сохранённые данные PWA", role: .destructive) { clearSaved = true }
+                .confirmationDialog("Удалить cookies, кэш и данные всех сохранённых PWA? Это может завершить вход.", isPresented: $clearSaved, titleVisibility: .visible) {
+                    Button("Очистить", role: .destructive) {
+                        WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {
+                            cleared = true
+                        }
+                    }
+                }
+            if cleared { Text("Сохранённые данные очищены.").font(.footnote) }
+        } header: { Text("Сайты и сеансы") } footer: {
+            Text(tab.preferences.pwaSession.description + " Сеанс выбирается при запуске PWA. Разрешено одно дополнительное окно за раз. Файлы игр хранятся отдельно.")
+        }
+        Section {
+            Toggle("Менеджер загрузок", isOn: setting(\.downloads))
+        } footer: {
+            Text("В «Ещё → Загрузки» создайте папку для игры. При активной записи загрузки сохраняются в неё автоматически. Запись видна на панели вкладки.")
+        }
+    }
 
     private func setting<T>(_ key: WritableKeyPath<BrowserPreferences,T>) -> Binding<T> {
         Binding(get: { tab.preferences[keyPath:key] }, set: { value in tab.change { $0[keyPath:key] = value } })
@@ -433,6 +513,15 @@ private struct Options: View {
         NavigationStack {
             Form {
                 if modules {
+                    Section {
+                        Button {
+                            dismiss()
+                            tab.openBlur()
+                        } label: { Label("Blur · ZIP", systemImage: "doc.zipper") }
+                            .disabled(!tab.isGameCloud)
+                    } header: { Text("GameCloud · встроенное расширение") } footer: {
+                        Text("На gamecloud.uz откройте меню Blur. Команда запускает панель в текущей странице и выбирает папку Blur. Загрузка доступных ресурсов начинается по нажатию «Собрать ZIP».")
+                    }
                     VisualModules(tab:tab)
                     #if compiler(>=6.1)
                     if #available(iOS 18.4, *) {
@@ -451,11 +540,12 @@ private struct Options: View {
                     } else { Text("Для импорта локальных расширений требуется iOS 18.4 или новее.").font(.footnote) }
                     #endif
                 } else {
+                    accessOptions
                     Section {
                         Toggle("Разрешить HTTP", isOn: setting(\.allowHTTP))
                         Toggle("Внешние ссылки", isOn: setting(\.externalLinks))
                     } header: { Text("Протоколы") } footer: {
-                        Text("Укажите http:// явно. HTTP не шифрует данные. Без схемы используется HTTPS. Ссылки ssh:, ftp:, mailto: и другие схемы можно передать приложению iOS после подтверждения в обычной вкладке.")
+                        Text("Укажите http:// явно. HTTP не шифрует данные. Без схемы используется HTTPS. Ссылки ssh:, ftp:, mailto: и другие схемы можно передать приложению iOS после подтверждения в обычной вкладке и PWA.")
                     }
                     Section {
                         Toggle("JavaScript сайта",isOn: setting(\.javaScript))
@@ -468,7 +558,7 @@ private struct Options: View {
                         Toggle("Читать код из Cache Storage",isOn:setting(\.includeCache))
                         Toggle("Web Inspector через Mac",isOn:setting(\.remoteInspector))
                     } footer: {
-                        Text("Код из кэша доступен в полном снимке. Подключайте только доверенный Mac. Файлы, страницы и снимки автоматически не сохраняются.")
+                        Text("Код из кэша доступен в полном снимке. Подключайте только доверенный Mac. Загрузки игр и сохранённые сеансы PWA могут оставаться на устройстве.")
                     }
                     Section {
                         Button("Сбросить настройки",role:.destructive) {
@@ -541,7 +631,7 @@ private struct LocalAddonPanel: View {
             Button("Доверяю, включить") { Task { await tab.setAddon(package) } }
             Button("Отмена", role: .cancel) {}
         } message: { package in
-            Text("\(package.label) · \(package.runsCode ? "JavaScript" : "CSS")\n\(package.paths.count) правил адресов. Расширение сможет менять страницу в этой приватной вкладке. Скрипты могут читать и отправлять её содержимое. После подтверждения страница перезагрузится. Отключение не отменяет совершённые действия.")
+            Text("\(package.label) · \(package.runsCode ? "JavaScript" : "CSS")\n\(package.paths.count) правил адресов. Расширение сможет менять страницу в этой вкладке. Скрипты могут читать и отправлять её содержимое. После подтверждения страница перезагрузится. Отключение не отменяет совершённые действия.")
         }
     }
 }

@@ -1,12 +1,12 @@
 import SwiftUI
 import WebKit
 
-private struct ShareFile: Identifiable {
+struct ShareFile: Identifiable {
     let id = UUID()
     let url: URL
 }
 
-private struct SharePanel: UIViewControllerRepresentable {
+struct SharePanel: UIViewControllerRepresentable {
     let item: ShareFile
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
