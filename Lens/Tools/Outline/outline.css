@@ -1,0 +1,12 @@
+iframe, object, embed {
+  outline: 3px dashed #ff983b !important;
+  outline-offset: -3px !important;
+}
+form {
+  outline: 3px solid #21b7ba !important;
+  outline-offset: -3px !important;
+}
+input[type="password"] {
+  outline: 3px solid #ac63f8 !important;
+  outline-offset: -3px !important;
+}

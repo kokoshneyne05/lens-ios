@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Lens Outline",
+  "description": "Подсветка фреймов, встроенных объектов и форм. Только CSS.",
+  "version": "1.0",
+  "host_permissions": ["https://*/*"],
+  "content_scripts": [
+    {
+      "matches": ["https://*/*"],
+      "css": ["outline.css"],
+      "all_frames": false,
+      "run_at": "document_end"
+    }
+  ]
+}

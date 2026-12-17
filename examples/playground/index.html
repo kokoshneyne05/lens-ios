@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1017">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Lens 2 · Практика</title>
+  <style>
+  *{box-sizing:border-box}body{margin:0 auto;width:min(100%,660px);background:#0b1017;color:#e6eef7;font:15px/1.5 system-ui,sans-serif;padding:0 16px 98px}
+  button{font:600 14px system-ui;border:0;border-radius:12px;padding:12px;background:#1a2938;color:#fafcff;cursor:pointer}
+  nav,header,.row{display:flex;align-items:center;gap:8px;justify-content:space-between}
+  header{padding:16px 0;font-weight:650}small,header span,.sub{color:#a7bacb}.tag{color:#67efbf;font:600 12px system-ui}
+  a{color:#72e4c1}h1{font-size:clamp(23px,6.8vw,32px);line-height:1.16;letter-spacing:-.7px;margin:9px 0}p,h2{margin:9px 0}h2{font-size:17px}
+  article{display:flex;align-items:center;margin-bottom:14px;min-height:180px;border:1px solid #285551;border-radius:22px;background:linear-gradient(125deg,#0f3232,#0e242c);overflow:hidden;padding:18px;position:relative}
+  article p{color:#bad2d0;font-size:14px;max-width:25ch}article>div{flex:1;z-index:1}
+  article svg{flex:none;margin-right:-24px;width:40%;height:auto}
+  section{margin:15px 0;padding:16px;background:#131d28;border:1px solid #293744;border-radius:18px}
+  .hint{font-size:13px;color:#a8b8c8}.row b{font:600 13px ui-monospace,monospace;color:#6ce7ba}
+  .primary{color:#09241e;background:#64eabd}#mode{color:#6ce7ba}
+  .tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.tools button{font-size:13px;font-weight:500;text-align:left;background:#1f2c3b}.tools [aria-pressed=true]{color:#6af0c6;background:#134b3e}
+  nav{position:fixed;bottom:0;left:0;right:0;justify-content:center;max-width:660px;margin:auto;padding:12px 12px max(16px,env(safe-area-inset-bottom));background:#0b1017f5;border-top:1px solid #26333f;z-index:2}nav button{font-size:13px;flex:1;padding:13px 4px}
+  #stand{display:none} @media (display-mode: standalone) {#stand{display:block;color:#78eccc} #normal{display:none}}
+  @media(max-width:350px){article{padding:12px}article svg{margin-right:-30px}nav button{font-size:12px}}
+  pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:62vh;overflow:auto;font-size:12px}dialog{border-radius:16px;border:1px solid #39465a;background:#13202c;color:white;width:min(94%,600px)}dialog::backdrop{background:#010309bf}
+  </style>
+</head>
+<body>
+<script src="standalone-page.js"></script>
+<header><span>Lens 2 · Полигон</span><button id="mode">Режим PWA</button></header>
+<article id="sample">
+  <div><span class="tag">УЧЕБНАЯ СТРАНИЦА</span><h1>Поменяйте этот текст</h1><p>Нажмите «Элемент», затем коснитесь заголовка.</p></div>
+  <svg aria-hidden="true" viewBox="0 0 160 160" fill="none" stroke="#61e9c2"><g stroke-opacity=".35"><circle cx="80" cy="80" r="74"/><circle cx="80" cy="80" r="57"/><circle cx="80" cy="80" r="40"/><path d="M0 80H160 M80 0V160"/></g><g stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M65 64L49 80L65 96M95 64L111 80L95 96M86 56L74 104"/></g><circle cx="121" cy="40" r="4" fill="#61e9c2"/></svg>
+</article>
+<section id="check">
+  <div class="row"><h2>Проверка запуска</h2><b id="stand">PWA · CSS</b><b id="normal">Вкладка · CSS</b></div>
+  <p class="row"><small>navigator.standalone</small><b id="navValue"></b></p>
+  <p class="row"><small>display-mode: standalone</small><b id="mediaValue"></b></p>
+  <p class="hint">Переключите режим вверху. Страница перезагрузится и заново выполнит проверки. Это симуляция внутри примера.</p>
+</section>
+<section>
+  <div class="row"><h2>Встроенные модули</h2><button id="reset">Сброс</button></div>
+  <div class="tools" id="modules"></div>
+  <p class="hint">Состояние модулей сохраняется в этом браузере. В примере используются те же сценарии, что и в приложении.</p>
+</section>
+<section id="fixture"><h2>Для проверки</h2><form><span>Учебная форма без отправки</span></form><p><a href="https://webkit.org/web-inspector/elements-tab/" target="_blank" rel="noreferrer">Документация WebKit</a></p><button id="restore">Восстановить страницу</button></section>
+<p class="hint">Пример позволяет проверить редактор, стили и режим запуска на этой странице. Полный браузер входит в проект Xcode.</p>
+<nav data-lens-ui="preview"><button class="primary" id="edit">Элемент</button><button id="tree">Дерево</button><button id="source">Код</button><button id="undo">Отменить</button></nav>
+<dialog id="code" data-lens-ui="preview"><div class="row"><h2>Текущий HTML</h2><button onclick="this.closest('dialog').close()">Готово</button></div><pre></pre></dialog>
+<script src="Modules.js"></script><script src="Workbench.js"></script>
+<script>
+const $=q=>document.querySelector(q)
+const isPWA=matchMedia('(display-mode: standalone)').matches
+$('#mode').textContent=isPWA?'Обычная вкладка':'Режим PWA'
+$('#mode').onclick=()=>location.search=isPWA?'':'?preview=1'
+$('#navValue').textContent=String(navigator.standalone===true)
+$('#mediaValue').textContent=String(isPWA)
+$('#edit').onclick=()=>__lensWorkbench('pick')
+$('#tree').onclick=()=>__lensWorkbench('tree')
+$('#undo').onclick=()=>__lensWorkbench('undo')
+$('#source').onclick=()=>{
+ const inert=document.implementation.createHTMLDocument('')
+ const html=inert.importNode(document.documentElement,true)
+ html.querySelectorAll('[data-lens-ui]').forEach(n=>n.remove())
+ $('#code pre').textContent=html.outerHTML
+ $('#code').showModal()
+}
+$('#restore').onclick=()=>location.reload()
+const tools={layout:'Границы блоков',frames:'Фреймы и формы',links:'Ссылки',accessibility:'Проверка подписей',motion:'Пауза анимаций',reading:'Чтение',contrast:'Оттенки серого',images:'Скрыть картинки'}
+let selected=[]
+try{selected=JSON.parse(localStorage.getItem('lens.tools')||'[]')}catch{}
+function draw(){
+ $('#modules').replaceChildren()
+ for(const [key,name] of Object.entries(tools)){
+   const button=document.createElement('button')
+   button.textContent=(selected.includes(key)?'✓ ':'+ ')+name
+   button.setAttribute('aria-pressed',String(selected.includes(key)))
+   button.onclick=()=>{selected=selected.includes(key)?selected.filter(s=>s!==key):[...selected,key];draw()}
+   $('#modules').append(button)
+ }
+ try{localStorage.setItem('lens.tools',JSON.stringify(selected))}catch{}
+ __lensModules(selected)
+}
+$('#reset').onclick=()=>{selected=[];draw()}
+draw()
+</script>
+</body></html>

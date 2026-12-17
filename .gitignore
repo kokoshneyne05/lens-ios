@@ -1,0 +1,11 @@
+node_modules/
+.build-lens.*/
+dist/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+.DS_Store
+*.p12
+*.mobileprovision
+*.ipa
+__pycache__/
