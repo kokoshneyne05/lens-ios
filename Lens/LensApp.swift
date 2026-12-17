@@ -124,96 +124,161 @@ private struct BrowserScreen: View {
     }
 
     var body: some View {
+        browserWithPanels
+            .alert("Lens", isPresented: messagePresented) {
+                Button("Закрыть", role: .cancel) {}
+            } message: { Text(tab.message ?? "") }
+            .alert("Закрепить на стартовой странице?", isPresented: $pinNotice) {
+                Button("Сохранить") {
+                    if let url = tab.web.url { tab.pin(url, standalone: tab.previewURL != nil) }
+                }
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("На устройстве сохранятся заголовок и адрес без параметров запроса и фрагмента.")
+            }
+    }
+
+    private var browserWithPanels: some View {
+        browserWithPrompts
+            .fullScreenCover(item: $tab.inspection) { report in
+                InspectorScreen(report: report, tab: tab)
+            }
+            .sheet(item: $panel, onDismiss: finishPanel) { item in
+                panelContent(item)
+            }
+            .fileImporter(isPresented: $importFiles, allowedContentTypes: [.data],
+                          allowsMultipleSelection: true, onCompletion: importDocuments)
+    }
+
+    @ViewBuilder
+    private func panelContent(_ item: Panel) -> some View {
+        switch item {
+        case .downloads: DownloadsPanel(tab: tab)
+        case .settings: Options(tab: tab, modules: false)
+        case .modules: Options(tab: tab, modules: true)
+        case .standalone:
+            AppPreviewPanel(tab: tab) { url in
+                pendingLaunch = url
+                panel = nil
+            }
+        case .share: WebShare(web: tab.web)
+        }
+    }
+
+    private func finishPanel() {
+        guard let url = pendingLaunch else { return }
+        pendingLaunch = nil
+        launch(url)
+    }
+
+    private func importDocuments(_ result: Result<[URL], Error>) {
+        Task { @MainActor in
+            tab.loadReport {
+                let urls = try result.get()
+                return try await Task.detached(priority: .userInitiated) {
+                    try Inspection(files: Documents.localFiles(urls))
+                }.value
+            }
+        }
+    }
+
+    private var messagePresented: Binding<Bool> {
+        Binding(get: { tab.message != nil }, set: { if !$0 { tab.message = nil } })
+    }
+
+    private var departurePresented: Binding<Bool> {
+        Binding(get: { tab.departure != nil }, set: { if !$0 { tab.departure = nil } })
+    }
+
+    private var downloadPresented: Binding<Bool> {
+        Binding(get: { tab.pendingFile != nil }, set: { if !$0 { tab.pendingFile = nil } })
+    }
+
+    private func downloadDescription(_ file: Transfer) -> String {
+        let fallback = tab.web.url?.host ?? "Загрузки"
+        let folder = GameLibrary.shared.game(file.gameID)?.name ?? fallback
+        let host = file.response?.url?.host ?? "Страница"
+        return "\(file.name)\nПапка · \(folder)\nИсточник · \(host)"
+    }
+
+    private var browserWithPrompts: some View {
+        browserContent
+            .alert(tab.departure?.title ?? "Внешняя ссылка", isPresented: departurePresented,
+                   presenting: tab.departure) { link in
+                Button("Открыть") { tab.leave(link) }
+                Button("Отмена", role: .cancel) { tab.recordLink("Отмена пользователем") }
+            } message: { link in Text(link.description) }
+            .alert("Сохранить файл?", isPresented: downloadPresented, presenting: tab.pendingFile) { file in
+                Button("Сохранить") { GameLibrary.shared.accept(file) }
+                Button("Отмена", role: .cancel) { GameLibrary.shared.cancel(file) }
+            } message: { file in Text(downloadDescription(file)) }
+    }
+
+    private var browserContent: some View {
         VStack(spacing: 0) {
-            if tab.live {
-                if tab.previewURL == nil {
-                    HStack(spacing: 8) {
-                        Button {
-                            focused = false; finding = false; tab.live = false
-                            address = ""
-                        } label: { Image(systemName: "house").frame(width: 32,height: 44) }.accessibilityLabel("Стартовая страница")
-                        addressBar
-                        Button { panel = .standalone } label: {
-                            Text("PWA").font(.caption.bold()).frame(width: 40,height: 44)
-                        }.accessibilityLabel("Приложение с экрана Домой")
-                    }.padding(.horizontal, 10).padding(.vertical, 5)
-                }
-                if tab.loading { ProgressView(value: tab.progress).progressViewStyle(.linear) }
-                if tab.trackingGame {
-                    Button { panel = .downloads } label: {
-                        Label("Идёт запись · " + (GameLibrary.shared.game(tab.selectedGame)?.name ?? "Загрузки"), systemImage: "record.circle")
-                            .font(.footnote.bold()).lineLimit(1).padding(7)
-                    }
-                }
-                BrowserSurface(web: tab.web)
-                if finding { findBar }
-            } else { home }
+            if tab.live { livePage } else { home }
             Divider()
-            if tab.live {
-                if tab.previewURL != nil { previewBar } else { toolbar }
-            } else { homeBar }
+            if !tab.live { homeBar }
+            else if tab.previewURL != nil { previewBar }
+            else { toolbar }
         }
         .background(Color.coal)
-        .onAppear { tab.resume(); address = tab.live ? tab.location : "" }
-        .onChange(of: tab.location) { value in if !focused && tab.live { address = value } }
+        .onAppear {
+            tab.resume()
+            address = tab.live ? tab.location : ""
+        }
+        .onChange(of: tab.location) { value in
+            if !focused && tab.live { address = value }
+        }
         .overlay {
-            if tab.busy {
-                VStack(spacing: 16) {
-                    ProgressView()
-                    Text("Подготовка данных…")
-                    Button("Отменить") { tab.cancel() }
-                }.padding(28).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
-            }
+            if tab.busy { loadingPanel }
         }
         .overlay {
             if let login = tab.loginWindow { LoginSurface(login: login).id(ObjectIdentifier(login)) }
         }
-        .fullScreenCover(item: $tab.inspection) { InspectorScreen(report: $0, tab: tab) }
-        .sheet(item: $panel, onDismiss: {
-            if let url = pendingLaunch { pendingLaunch = nil; launch(url) }
-        }) { activePanel in
-            switch activePanel {
-            case .downloads: DownloadsPanel(tab: tab)
-            case .settings: Options(tab: tab, modules: false)
-            case .modules: Options(tab: tab, modules: true)
-            case .standalone: AppPreviewPanel(tab: tab) { url in pendingLaunch = url; panel = nil }
-            case .share: WebShare(web: tab.web)
-            }
-        }
-        .fileImporter(isPresented: $importFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
-            Task { @MainActor in
-                tab.loadReport {
-                    let urls = try result.get()
-                    return try await Task.detached(priority: .userInitiated) {
-                        try Inspection(files: Documents.localFiles(urls))
-                    }.value
-                }
-            }
-        }
-        .alert("Lens", isPresented: Binding(get: { tab.message != nil }, set: { if !$0 { tab.message = nil } })) {
-            Button("Закрыть", role: .cancel) {}
-        } message: { Text(tab.message ?? "") }
-        .alert(tab.departure?.title ?? "Внешняя ссылка", isPresented: Binding(get: { tab.departure != nil },
-            set: { if !$0 { tab.departure = nil } }), presenting: tab.departure) { link in
-            Button("Открыть") { tab.leave(link) }
-            Button("Отмена", role: .cancel) { tab.recordLink("Отмена пользователем") }
-        } message: { link in Text(link.description) }
-        .alert("Сохранить файл?", isPresented: Binding(get: { tab.pendingFile != nil },
-            set: { if !$0 { tab.pendingFile = nil } }), presenting: tab.pendingFile) { file in
-            Button("Сохранить") { GameLibrary.shared.accept(file) }
-            Button("Отмена", role: .cancel) { GameLibrary.shared.cancel(file) }
-        } message: { file in
-            Text(file.name + "\nПапка · " + (GameLibrary.shared.game(file.gameID)?.name ?? tab.web.url?.host ?? "Загрузки") +
-                "\nИсточник · " + (file.response?.url?.host ?? "Страница"))
-        }
-        .alert("Закрепить на стартовой странице?", isPresented: $pinNotice) {
-            Button("Сохранить") {
-                if let url = tab.web.url { tab.pin(url, standalone: tab.previewURL != nil) }
-            }
-            Button("Отмена",role:.cancel){}
-        } message: { Text("На устройстве сохранятся заголовок и адрес без параметров запроса и фрагмента.") }
     }
 
+    @ViewBuilder
+    private var livePage: some View {
+        if tab.previewURL == nil { topBar }
+        if tab.loading { ProgressView(value: tab.progress).progressViewStyle(.linear) }
+        if tab.trackingGame { recordingButton }
+        BrowserSurface(web: tab.web)
+        if finding { findBar }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                focused = false
+                finding = false
+                tab.live = false
+                address = ""
+            } label: {
+                Image(systemName: "house").frame(width: 32, height: 44)
+            }.accessibilityLabel("Стартовая страница")
+            addressBar
+            Button { panel = .standalone } label: {
+                Text("PWA").font(.caption.bold()).frame(width: 40, height: 44)
+            }.accessibilityLabel("Приложение с экрана Домой")
+        }.padding(.horizontal, 10).padding(.vertical, 5)
+    }
+
+    private var recordingButton: some View {
+        let name = GameLibrary.shared.game(tab.selectedGame)?.name ?? "Загрузки"
+        return Button { panel = .downloads } label: {
+            Label("Идёт запись · \(name)", systemImage: "record.circle")
+                .font(.footnote.bold()).lineLimit(1).padding(7)
+        }
+    }
+
+    private var loadingPanel: some View {
+        VStack(spacing: 16) {
+            ProgressView()
+            Text("Подготовка данных…")
+            Button("Отменить") { tab.cancel() }
+        }.padding(28).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
+    }
 
     private var addressBar: some View {
         HStack(spacing: 10) {

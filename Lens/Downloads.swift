@@ -186,7 +186,7 @@ extension BrowserTab {
             do {
                 let doc = documentID
                 let shown = try await web.callAsyncJavaScript(script + "\nreturn !!document.querySelector('[data-lens-ui=blur]');",
-                    arguments: [:], in: nil, in: .page)
+                    arguments: [:], in: nil, contentWorld: .page)
                 guard doc == documentID, isGameCloud, (shown as? Bool) == true else {
                     throw LensError("Откройте панель заново после загрузки страницы.")
                 }
@@ -233,7 +233,7 @@ extension BrowserTab {
         do {
             let value = try await web.callAsyncJavaScript(script, arguments: [
                 "session":token.uuidString, "documentKey":doc.uuidString, "begin":begin
-            ], in: nil, in: world)
+            ], in: nil, contentWorld: world)
             guard !begin, !Task.isCancelled, token == recordingID, doc == documentID,
                   self.selectedGame == selectedGame, let text = value as? String, var game = library.game(selectedGame)
             else { return }

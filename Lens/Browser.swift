@@ -194,7 +194,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
         let script = try String(contentsOf: url, encoding: .utf8)
         let result = try await web.callAsyncJavaScript(script, arguments: [
             "includeCache": false, "quickCode": true, "onlyHTML": true
-        ], in: nil, in: world)
+        ], in: nil, contentWorld: world)
         guard page == web.url, currentID == documentID, let html = result as? String else {
             throw LensError("Страница изменилась во время съёмки.")
         }
@@ -234,7 +234,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
         let code = source + "\n globalThis.__lensWorkbench(command); return true;"
         Task {
             do {
-                _ = try await web.callAsyncJavaScript(code, arguments: ["command":command], in: nil, in: world)
+                _ = try await web.callAsyncJavaScript(code, arguments: ["command":command], in: nil, contentWorld: world)
             } catch {
                 if url == web.url { message = "Не удалось открыть редактор. " + error.localizedDescription }
             }
@@ -243,7 +243,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
 
     func status() async throws -> DisplayStatus {
         guard let source = Self.tool("Status"), let page = web.url else { throw LensError("Откройте страницу.") }
-        let result = try await web.callAsyncJavaScript(source, arguments: [:], in: nil, in: .page)
+        let result = try await web.callAsyncJavaScript(source, arguments: [:], in: nil, contentWorld: .page)
         guard page == web.url, let json = result as? String, json.utf8.count < 32000 else {
             throw LensError("Не удалось прочитать режим страницы.")
         }
@@ -444,13 +444,13 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
         if trace {
             // Treat the page world as untrusted. Never give it a native message handler.
             let data = try? await web.callAsyncJavaScript("return globalThis.__lensTraffic?.();",
-                                                         arguments: [:], in: nil, in: .page)
+                                                         arguments: [:], in: nil, contentWorld: .page)
             if let text = data as? String, text.utf8.count <= 2_000_000 { traceJSON = text }
         }
         let result = try await web.callAsyncJavaScript(script, arguments: [
             "includeCache":includeCache, "quickCode":section == "code" || section == "network",
             "trafficJSON":traceJSON, "traceEnabled":trace, "networkOnly":networkOnly
-        ], in: nil, in: world)
+        ], in: nil, contentWorld: world)
         guard let json = result as? String, web.url == page, currentID == documentID else {
             throw LensError("Страница изменилась во время съёмки. Повторите проверку.")
         }

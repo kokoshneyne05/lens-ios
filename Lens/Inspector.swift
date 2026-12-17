@@ -70,7 +70,7 @@ private final class InspectorModel: NSObject, ObservableObject, WKNavigationDele
                 _ = try await webView.callAsyncJavaScript(
                     "await window.begin(payload, section, saved); return true;",
                     arguments: ["payload":report.json, "section":report.section,
-                                "saved":UserDefaults.standard.string(forKey: "Lens.inspector.v2") ?? "{}"], in: nil, in: .page)
+                                "saved":UserDefaults.standard.string(forKey: "Lens.inspector.v2") ?? "{}"], in: nil, contentWorld: .page)
             } catch { message = error.localizedDescription }
         }
     }
@@ -116,7 +116,7 @@ private final class InspectorModel: NSObject, ObservableObject, WKNavigationDele
                     do {
                         let json = try await tab.snapshot("network", currentID: id, networkOnly: true)
                         _ = try await web?.callAsyncJavaScript("await window.updateNetwork(payload); return true;",
-                            arguments: ["payload":json], in: nil, in: .page)
+                            arguments: ["payload":json], in: nil, contentWorld: .page)
                     } catch { self.message = error.localizedDescription }
                 }
             case "request":
@@ -139,7 +139,7 @@ private final class InspectorModel: NSObject, ObservableObject, WKNavigationDele
                 let file = try await Documents.download(url)
                 let json = String(decoding: try JSONEncoder().encode(file), as: UTF8.self)
                 _ = try await web?.callAsyncJavaScript("await window.appendFile(payload); return true;",
-                                                        arguments: ["payload":json], in: nil, in: .page)
+                                                        arguments: ["payload":json], in: nil, contentWorld: .page)
             } catch { message = error.localizedDescription }
         }
     }
