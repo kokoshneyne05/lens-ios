@@ -9,10 +9,25 @@ export function gameAsset(row) {
   if (/\.(?:mp3|wav|ogg|mp4|m4a|webm|aac|m3u8|ts)$/i.test(name)) return 'Медиа'
   return row.type || ''
 }
-const playPath = (value) => /^https?:\/\/[^/]+\/games\/[^/]+(?:\/|$)/i.test(value || '')
+// The catalogue also puts its own images, styles and scripts under /games/.
+// Infer a title's directory from an actual document, never a resource name alone.
+function gameRoot(url) {
+  const match = /^(https?:\/\/[^/]+\/games\/[^/]+)(?:\/|$)/i.exec(url || '')
+  return match?.[1] || ''
+}
 export function gameActivity(report) {
   const frames = new Set()
-  for (const f of report.frames) if (playPath(f.url) || frames.has(f.parent)) frames.add(f.id)
+  const roots = new Set()
+  function remember(url) {
+    const root = gameRoot(url)
+    if (root) roots.add(root)
+    return !!root
+  }
+  for (const f of report.frames) if (remember(f.url) || frames.has(f.parent)) frames.add(f.id)
+  for (const ref of report.references) if (ref.source === 'iframe') remember(ref.url)
+  for (const r of report.entries) if (r.source === 'navigation') remember(r.url)
+  if (!roots.size) for (const r of report.entries) if (r.source === 'iframe') remember(r.url)
+  const inside = (url) => roots.has(gameRoot(url))
   const rows = new Set()
   let transferred = null,
     scripts = 0,
@@ -21,7 +36,7 @@ export function gameActivity(report) {
     errors = 0,
     child = 0
   for (const row of report.entries) {
-    if (!frames.has(row.frame) && !playPath(row.from) && !playPath(row.url)) continue
+    if (!frames.has(row.frame) && !inside(row.from) && !inside(row.url)) continue
     rows.add(row)
     if (row.frame) child++
     if (row.status >= 400) errors++
@@ -31,7 +46,7 @@ export function gameActivity(report) {
     if (type === 'JS') scripts++
     if (['WASM', 'Данные игры', 'Архив'].includes(type)) assets++
   }
-  return { rows, transferred, scripts, assets, missing, errors, child, frames }
+  return { roots, rows, transferred, scripts, assets, missing, errors, child, frames }
 }
 export function groupsByHost(rows) {
   const groups = new Map()

@@ -85,3 +85,22 @@ test('HAR rows past legacy 1500 and code in offline ZIPs are evaluated as text o
   assert.equal(globalThis.WRONG, undefined)
   assert.throws(() => readAssets(zip({ '../../test.js': strToU8('bad') })))
 })
+
+test('shared catalogue files under games are not attributed to the actual game frame', () => {
+  const report = analyze({
+    kind: 'snapshot',
+    url: 'https://site.test/',
+    html: '<iframe src="/games/demo/"></iframe>',
+    resources: [
+      { url: 'https://site.test/games/art/thumb.png', source: 'img' },
+      { url: 'https://site.test/games/catalog.js', source: 'script' },
+      { url: 'https://site.test/games/demo-next/start.js', source: 'script' },
+      { url: 'https://outside.test/games/demo/main.js', source: 'script' },
+      { url: game, source: 'iframe' },
+    ],
+  })
+  const selected = gameActivity(report)
+  assert.equal(selected.rows.size, 1)
+  assert.equal([...selected.rows][0].source, 'iframe')
+  assert.equal(selected.scripts, 0)
+})
