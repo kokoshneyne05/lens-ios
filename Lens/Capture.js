@@ -54,17 +54,167 @@ for (const e of [
   })
 }
 if (resources.length === 1500) notes.push('Показаны первые 1 500 записей WebKit.')
-if (typeof networkOnly !== 'undefined' && networkOnly)
-  return JSON.stringify({ resources, traffic, journal, notes })
-// Use an inert document so copying nodes cannot trigger additional resource loads.
-const inert = document.implementation.createHTMLDocument('')
-const root = inert.importNode(document.documentElement, true)
-root.querySelectorAll('[data-lens-ui]').forEach((node) => node.remove())
-for (const n of root.querySelectorAll("input,textarea,option,meta[name*='token' i],iframe")) {
-  for (const a of ['value', 'checked', 'selected', 'content', 'srcdoc']) n.removeAttribute(a)
-  if (n.localName === 'textarea') n.textContent = ''
+// Explicit extended capture. Access only frames readable by the browser's normal same-origin checks.
+const extended = typeof frameAudit !== 'undefined' && frameAudit
+const frames = []
+let frameBudget = 1500000
+let frameRows = 1200
+let frameLimit = false
+const timeBase = performance.timeOrigin
+function frameEvents(w, frame, url) {
+  const offset = Number.isFinite(w.performance.timeOrigin - timeBase)
+    ? w.performance.timeOrigin - timeBase
+    : 0
+  const records = w.performance.getEntriesByType('resource')
+  const rows = records.slice(0, Math.min(500, frameRows))
+  frameRows -= rows.length
+  frame.observed = records.length
+  frame.entries = rows.length
+  if (rows.length < records.length) frame.limited = true
+  for (const entry of rows) {
+    resources.push({
+      frame: frame.id,
+      url: safeURL(entry.name),
+      from: url,
+      source: clip(entry.initiatorType),
+      protocol: clip(entry.nextHopProtocol),
+      delivery: clip(entry.deliveryType),
+      worker: entry.workerStart > 0,
+      start: Math.max(0, Math.round(offset + entry.startTime)),
+      duration: Math.round(entry.duration),
+      status: entry.responseStatus || null,
+      bytes: entry.decodedBodySize || null,
+      transfer: entry.transferSize || null,
+      encoded: entry.encodedBodySize || null,
+      wait: span(entry.requestStart, entry.responseStart),
+      receive: span(entry.responseStart, entry.responseEnd),
+    })
+  }
+  const log = w.__lensJournal?.()
+  if (log && Array.isArray(log.events)) {
+    frame.journal = true
+    const problems = log.events.filter(
+      (e) =>
+        ['error', 'load', 'policy', 'rejection', 'media'].includes(e.kind) ||
+        (e.kind === 'graphics' && e.tag !== 'webglcontextrestored'),
+    )
+    frame.errors = problems.length
+    if (log.limited) frame.limited = true
+    if (journal) {
+      for (const row of problems) {
+        if (journal.events.length >= 400) {
+          journal.limited = true
+          break
+        }
+        journal.events.push({ ...row, frame: frame.id, ms: Math.max(0, Math.round(offset + row.ms)) })
+      }
+    }
+  }
 }
-const raw = root.outerHTML
+
+function inspectFrames(doc, parent, depth) {
+  if (depth > 3) {
+    if (doc.querySelector('iframe,frame')) frameLimit = true
+    return
+  }
+  for (const node of doc.querySelectorAll('iframe,frame')) {
+    if (frames.length >= 8) {
+      frameLimit = true
+      return
+    }
+    const frame = {
+      id: frames.length + 1,
+      parent,
+      depth,
+      url: node.src ? safeURL(node.src) : '',
+      state: 'unavailable',
+      allow: [],
+    }
+    frames.push(frame)
+    frame.allow = (node.getAttribute('allow') || '')
+      .split(';')
+      .map((s) => s.trim().split(/\s+/)[0])
+      .filter((v) => /^[a-z-]{1,48}$/i.test(v))
+      .slice(0, 24)
+    try {
+      const w = node.contentWindow,
+        d = node.contentDocument
+      if (
+        !w ||
+        !d ||
+        !d.documentElement ||
+        w.location.origin !== location.origin ||
+        !/^https?:$/.test(w.location.protocol)
+      )
+        continue
+      frame.url = safeURL(w.location.href)
+      frame.state = d.readyState
+      frame.isolated = w.crossOriginIsolated === true
+      frame.secure = w.isSecureContext === true
+      frame.canvas = d.getElementsByTagName('canvas').length
+      frame.scripts = d.scripts.length
+      frameEvents(w, frame, frame.url)
+      if (frameHTML && frameBudget > 0 && d.getElementsByTagName('*').length <= 18000) {
+        const text = copyHTML(d, true)
+        frame.html = text.slice(0, Math.min(frameBudget, 750000))
+        frameBudget -= frame.html.length
+        if (frame.html.length !== text.length) frame.limited = true
+      } else if (frameHTML) frame.limited = true
+      inspectFrames(d, frame.id, depth + 1)
+    } catch {
+      frame.limited = true
+    }
+  }
+}
+function copyHTML(source, minimize) {
+  const inert = document.implementation.createHTMLDocument('')
+  const root = inert.importNode(source.documentElement, true)
+  root.querySelectorAll('[data-lens-ui]').forEach((node) => node.remove())
+  for (const n of root.querySelectorAll(
+    "input,textarea,option,button,meta[name*='token' i],meta[name*='csrf' i],iframe",
+  )) {
+    for (const a of ['value', 'checked', 'selected', 'content', 'srcdoc']) n.removeAttribute(a)
+    if (n.localName === 'textarea') n.textContent = ''
+  }
+  if (minimize) {
+    for (const n of root.querySelectorAll('*')) {
+      for (const attr of Array.from(n.attributes)) {
+        const key = attr.name.toLowerCase()
+        if (
+          key === 'nonce' ||
+          key === 'srcset' ||
+          key === 'ping' ||
+          key === 'srcdoc' ||
+          key.startsWith('data-') ||
+          /token|secret|password|sessionid/i.test(key)
+        ) {
+          n.removeAttribute(attr.name)
+        } else if (['href', 'src', 'action', 'formaction', 'poster', 'xlink:href', 'data'].includes(key)) {
+          try {
+            const u = new URL(attr.value, source.baseURI)
+            if (/^https?:$/.test(u.protocol)) n.setAttribute(attr.name, safeURL(u.href))
+            else if (u.protocol !== 'data:') n.setAttribute(attr.name, u.protocol)
+          } catch {
+            n.removeAttribute(attr.name)
+          }
+        }
+      }
+    }
+    for (const n of root.querySelectorAll('[contenteditable], [autocomplete], template')) {
+      if (n.localName === 'template') n.remove()
+      else if (n.hasAttribute('contenteditable')) n.textContent = ''
+    }
+  }
+  return root.outerHTML
+}
+const refreshOnly = typeof networkOnly !== 'undefined' && networkOnly
+const frameHTML = extended && !refreshOnly && !(typeof quickCode !== 'undefined' && quickCode)
+if (extended) {
+  inspectFrames(document, 0, 1)
+  if (frameLimit) notes.push('Предел вложенных документов — 8 фреймов и 3 уровня.')
+}
+if (refreshOnly) return JSON.stringify({ resources, traffic, journal, notes, frames })
+const raw = copyHTML(document, extended)
 if (typeof onlyHTML !== 'undefined' && onlyHTML) return raw.length > 2500000 ? '' : raw
 const html = raw.slice(0, 2500000)
 if (raw.length > html.length) notes.push('DOM обрезан до 2,5 млн символов.')
@@ -200,6 +350,8 @@ if (
   storage.notes.push('Лимит ожидания 3 с. Данные хранилищ могут быть неполными.')
 return JSON.stringify({
   kind: 'snapshot',
+  extended: frameHTML,
+  frames,
   url: safeURL(location.href),
   html,
   resources,

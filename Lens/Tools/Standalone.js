@@ -14,8 +14,11 @@ try {
   const match = window.matchMedia.bind(window)
   window.matchMedia = (query) => match(project(query))
 } catch {}
+// The lightweight profile leaves all CSS and dynamically inserted sheets untouched.
+if (typeof lensLight !== 'undefined' && lensLight) return
 const changed = new WeakSet()
 const inaccessible = new WeakSet()
+let remainingRules = 18000
 function inspect(sheet, depth = 0) {
   if (!sheet || depth > 8 || inaccessible.has(sheet)) return
   try {
@@ -30,6 +33,7 @@ function inspect(sheet, depth = 0) {
     const rules = sheet.cssRules
     if (!rules) return
     for (const rule of rules) {
+      if (--remainingRules < 0) return
       if (rule.type === CSSRule.IMPORT_RULE) inspect(rule.styleSheet, depth + 1)
       if (
         rule.type === CSSRule.MEDIA_RULE ||
@@ -55,6 +59,10 @@ addEventListener(
   true,
 )
 const changes = new MutationObserver((records) => {
+  if (remainingRules <= 0) {
+    changes.disconnect()
+    return
+  }
   for (const record of records) {
     if (record.target?.localName === 'style') inspect(record.target.sheet)
     for (const el of record.addedNodes) if (el.localName === 'style') inspect(el.sheet)

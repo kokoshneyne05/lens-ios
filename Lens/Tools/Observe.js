@@ -16,12 +16,20 @@
       return ''
     }
   }
-  function record(kind, tag, url, line = 0, length = 0) {
+  function record(kind, tag, url, line = 0, length = 0, disposition = '') {
     if (events.length >= 400) {
       omitted++
       return
     }
-    events.push({ kind, tag, url: path(url), line, length, ms: Math.round(performance.now()) })
+    events.push({
+      kind,
+      tag,
+      ...(disposition ? { disposition } : {}),
+      url: path(url),
+      line,
+      length,
+      ms: Math.round(performance.now()),
+    })
   }
   function observeNode(node, kind) {
     if (!types.has(node.localName)) return
@@ -75,18 +83,56 @@
       directive,
       /^(https?:|blob:|data:)/i.test(e.blockedURI) ? e.blockedURI : '',
       e.lineNumber,
+      0,
+      e.disposition === 'enforce' ? 'enforce' : e.disposition === 'report' ? 'report' : '',
     )
   })
+  // Never store exception messages, stacks, rejected objects, or graphics driver strings.
+  function category(error, fallback) {
+    try {
+      const names = [
+        'TypeError',
+        'SyntaxError',
+        'RangeError',
+        'ReferenceError',
+        'AbortError',
+        'CompileError',
+        'LinkError',
+        'RuntimeError',
+        'SecurityError',
+        'NotAllowedError',
+        'NotSupportedError',
+        'NetworkError',
+        'QuotaExceededError',
+        'InvalidStateError',
+      ]
+      const name = error?.name
+      if (names.includes(name)) return name
+    } catch {}
+    return fallback
+  }
   addEventListener(
     'error',
     (e) => {
-      if (e instanceof ErrorEvent) record('error', 'JS', e.filename, e.lineno)
-      else if (e.target?.localName)
+      if (e instanceof ErrorEvent) record('error', category(e.error, 'JS'), e.filename, e.lineno)
+      else if (e.target instanceof HTMLMediaElement) {
+        const cause = ['unknown', 'aborted', 'network', 'decode', 'unsupported'][e.target.error?.code || 0]
+        record('media', e.target.localName + ' · ' + (cause || 'unknown'), e.target.currentSrc)
+      } else if (e.target?.localName)
         record('load', e.target.localName, e.target.getAttribute('src') || e.target.getAttribute('href'))
     },
     true,
   )
-  addEventListener('unhandledrejection', () => record('rejection', 'Promise', ''))
+  addEventListener('unhandledrejection', (e) => record('rejection', category(e.reason, 'Promise'), ''))
+  for (const type of ['webglcontextcreationerror', 'webglcontextlost', 'webglcontextrestored']) {
+    addEventListener(
+      type,
+      (e) => {
+        if (e.target instanceof HTMLCanvasElement) record('graphics', type, '')
+      },
+      true,
+    )
+  }
   Object.defineProperty(globalThis, '__lensJournal', {
     value: () => ({ events: events.slice(), limited: omitted > 0 }),
   })

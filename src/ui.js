@@ -80,6 +80,7 @@ const modeNames = {
   har: 'HAR',
   cache: 'Кэш',
   dom: 'DOM',
+  frame: 'Фрейм',
   map: 'Source Map',
   file: 'Файл',
   decoded: 'Декодер',
@@ -203,6 +204,8 @@ window.begin = async (payload, section = 'overview', saved) => {
     decoder = { mode: 'base64', value: '', result: '' }
     values = []
     input = JSON.parse(payload)
+    if (input.files?.some((f) => f.role === 'lenszip'))
+      input = await task({ cmd: 'lenszip', files: input.files })
     isDemo = input.kind === 'demo'
     if (isDemo) input = structuredClone(demo)
     await scan()
@@ -219,10 +222,23 @@ window.begin = async (payload, section = 'overview', saved) => {
   }
 }
 window.updateNetwork = async (payload) => {
-  if (input.kind !== 'snapshot' || isDemo) return
-  const { resources, traffic, journal, notes } = JSON.parse(payload)
+  if (input.kind !== 'snapshot' || isDemo || input.archived) return
+  const { resources, traffic, journal, notes, frames } = JSON.parse(payload)
+  if (input.extended) {
+    // Refuse to associate a different frame tree with the HTML held by this snapshot.
+    const tree = (list) => JSON.stringify((list || []).map(({ id, parent, url }) => [id, parent, url]))
+    if (tree(input.frames) !== tree(frames))
+      return toast('Сменились фреймы. Сделайте новый снимок с фреймами.')
+    notes.push('Сеть обновлена отдельно. HTML сохранён на момент снимка.')
+  }
   const next = {
     ...input,
+    frames:
+      frames?.map((row, i) => ({
+        ...row,
+        html: input.extended ? input.frames[i]?.html : undefined,
+        limited: row.limited || (input.extended && input.frames[i]?.limited),
+      })) ?? input.frames,
     resources,
     traffic,
     journal,
@@ -278,7 +294,7 @@ function render() {
   renderID++
   const title = pages.find((p) => p[0] === page)[1]
   const refresh =
-    page === 'network' && bridge && !isDemo && report.kind === 'snapshot'
+    page === 'network' && bridge && !isDemo && !input.archived && report.kind === 'snapshot'
       ? btn('refreshNetwork', icon(RefreshCw), 'square', 'Обновить сеть')
       : ''
   app.innerHTML = `<header><div class="shrink"><h1>${title} ${isDemo ? '<em>Демо</em>' : ''}</h1><div class="location">${esc(report.title)}</div></div>
@@ -321,6 +337,7 @@ function overview() {
     ]
       .map(([to, k, n]) => btn('page:' + to, `<b>${n}</b><small>${k}</small>`))
       .join('')}</div>
+    ${input.kind === 'snapshot' && report.coverage.missing.length ? hint('Нет текста для ' + report.coverage.missing.length + ' из ' + report.coverage.scriptPaths + ' путей JS. Откройте «Состав снимка».') : ''}
     ${report.notes.map(hint).join('')}
     ${!bridge ? btn('import', icon(FolderTree) + ' Открыть локальные файлы', 'wide') + hint('Файлы анализируются на устройстве. Страница не отправляет их на сервер.') : ''}
     ${toolPanels()}
@@ -451,6 +468,8 @@ const eventNames = {
   change: 'Изменился адрес',
   load: 'Сбой загрузки',
   policy: 'Нарушение CSP',
+  media: 'Ошибка мультимедиа',
+  graphics: 'Контекст WebGL',
   error: 'Ошибка JavaScript',
   rejection: 'Отклонённый Promise',
 }
@@ -468,6 +487,14 @@ function toolPanels() {
       'row',
     )
   const rows = [
+    input.kind === 'snapshot'
+      ? item(
+          'coverage',
+          FolderTree,
+          'Состав снимка',
+          report.coverage.withText + '/' + report.coverage.scriptPaths + ' JS',
+        )
+      : '',
     report.journal.length ? item('journal', Radio, 'Журнал страницы', report.journal.length) : '',
     report.userscripts.length
       ? item('permissions', ShieldCheck, 'Разрешения UserScript', report.userscripts.length)
@@ -542,13 +569,22 @@ function journalRows() {
       .map(
         (e) =>
           '<article><div class="between"><b class="' +
-          (['error', 'policy', 'load', 'rejection'].includes(e.kind) ? 'l1' : '') +
+          (['error', 'policy', 'load', 'rejection', 'media'].includes(e.kind) ||
+          (e.kind === 'graphics' && e.tag !== 'webglcontextrestored')
+            ? 'l1'
+            : '') +
           '">' +
           esc(eventNames[e.kind] || 'Событие') +
           '</b><small>' +
           e.ms +
           ' мс</small></div><p>' +
+          (e.frame ? 'Фрейм ' + e.frame + ' · ' : '') +
           mono(e.tag) +
+          (e.disposition === 'report'
+            ? ' · только отчёт'
+            : e.disposition === 'enforce'
+              ? ' · блокировка'
+              : '') +
           (e.line ? ' · строка ' + e.line : '') +
           (e.length ? ' · ' + e.length + ' симв.' : '') +
           '</p>' +
@@ -644,12 +680,16 @@ function chooseFiles() {
       const files = []
       for (const f of selected) {
         const buffer = await f.arrayBuffer()
-        if (/\.(pcapng|pcap|cap)$/i.test(f.name)) {
+        if (/\.(pcapng|pcap|cap|zip)$/i.test(f.name)) {
           const bytes = new Uint8Array(buffer)
           let binary = ''
           for (let i = 0; i < bytes.length; i += 16000)
             binary += String.fromCharCode(...bytes.subarray(i, i + 16000))
-          files.push({ name: f.name, text: btoa(binary), role: 'packets' })
+          files.push({
+            name: f.name,
+            text: btoa(binary),
+            role: /\.zip$/i.test(f.name) ? 'lenszip' : 'packets',
+          })
           continue
         }
         const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer)
@@ -697,6 +737,7 @@ function route(r) {
 const flowKey = (r) => JSON.stringify([...route(r), protocol(r)])
 const netFilters = {
   all: ['Все', () => true],
+  children: ['Фреймы', (r) => !!r.frame],
   other: ['Другой источник', (r) => r.cross === true],
   clear: ['HTTP / WS', (r) => ['http', 'ws'].includes(r.scheme)],
   bad: ['Ошибки', (r) => r.status >= 400 || ['error', 'failed', 'rejected'].includes(r.state)],
@@ -709,11 +750,11 @@ function network() {
   if (netMode === 'journal')
     return `${netTabs()}
   <div class="find">${icon(Search, 16)}<input id="netq" placeholder="Элемент, путь или событие" value="${esc(netQuery)}" autocapitalize="off"></div>
-  ${hint('Время от начала загрузки. Лимит 400 событий главного документа. Наличие элемента не доказывает запуск кода.')}
+  ${hint('Время от начала загрузки. До 400 событий страницы и ошибок доступных фреймов. Наличие элемента не доказывает запуск кода.')}
   <section id="netlist">${journalRows()}</section>${btn('savejournal', icon(Download) + ' Выгрузить журнал', 'wide')}`
   const info = {
     entries:
-      'Запросы главного документа и данные импорта. Прочерк означает, что сведений нет. Нулевой размер сам по себе не доказывает чтение из кэша.',
+      'Запросы страницы, доступных фреймов и данные импорта. Прочерк означает, что сведений нет. Нулевой размер сам по себе не доказывает чтение из кэша.',
     references: 'Ссылки из HTML. Наличие ссылки не подтверждает загрузку.',
     calls:
       'Вызовы главного окна. Сайт может изменить эти данные. Вызов не подтверждает доставку. Включите «Расширения → Потоки» и «Вызовы API» до проверки.',
@@ -722,7 +763,7 @@ function network() {
   }
   const filters =
     netMode === 'entries'
-      ? ['all', 'other', 'clear', 'bad', 'sw', 'cache', 'slow']
+      ? ['all', 'children', 'other', 'clear', 'bad', 'sw', 'cache', 'slow']
       : netMode === 'calls'
         ? ['all', 'streams', 'other', 'clear', 'bad']
         : []
@@ -978,7 +1019,7 @@ function exportMenu() {
     ) +
       btn('report', icon(FileJson) + ' Отчёт без текстов файлов', 'wide') +
       btn('paths', icon(Network) + ' Дамп путей JSON', 'wide') +
-      (report.files.length ? btn('zip', icon(Files) + ' Все исходники и отчёт ZIP', 'wide') : ''),
+      (report.files.length ? btn('zip', icon(Files) + ' Сохранённые файлы и отчёт ZIP', 'wide') : ''),
   )
 }
 function save(ext, body) {
@@ -1044,6 +1085,7 @@ function showResource(i) {
   }
   content += fields({
     Наблюдение: r.kind,
+    Фрейм: r.frame || undefined,
     Схема: r.scheme?.toUpperCase(),
     Протокол: r.protocol,
     'Инициатор или метод': r.source,
@@ -1214,6 +1256,12 @@ async function action(key, button) {
       break
     case 'import':
       chooseFiles()
+      break
+    case 'saveCoverage':
+      save('json', JSON.stringify({ coverage: report.coverage, frames: report.frames }, null, 2))
+      break
+    case 'coverage':
+      coverageView()
       break
     case 'permissions':
       permissionsPanel()
@@ -1534,3 +1582,84 @@ document.addEventListener('change', (e) => {
   }
 })
 if (!bridge) window.begin('{"kind":"demo"}')
+
+function coverageView() {
+  const c = report.coverage
+  const frames = report.frames
+    .map((f) => {
+      let text =
+        '<h2>Фрейм ' +
+        f.id +
+        (f.parent ? ' · внутри № ' + f.parent : '') +
+        '</h2>' +
+        mono(f.url || 'Адрес неизвестен')
+      if (f.state === 'unavailable')
+        text += hint('Документ недоступен. Возможны другой источник, пустой документ или ограничение WebKit.')
+      else {
+        text += hint(
+          'Документ · ' + f.state + ' · Canvas ' + (f.canvas ?? '—') + ' · Скрипты ' + (f.scripts ?? '—'),
+        )
+        text += hint(
+          'Запросы ' +
+            (f.entries ?? '—') +
+            ' из ' +
+            (f.observed ?? '—') +
+            ' · Ошибки журнала ' +
+            (f.journal ? f.errors : 'нет данных'),
+        )
+        text += hint(
+          'crossOriginIsolated · ' + String(f.isolated) + ' · Защищённый контекст · ' + String(f.secure),
+        )
+      }
+      if (f.allow.length)
+        text += hint('Атрибут allow · ' + f.allow.join(', ') + '. Перечень не подтверждает выдачу доступа.')
+      if (f.limited) text += hint('Снята только часть данных.')
+      if (Number.isInteger(f.file)) text += btn('file:' + f.file, 'Открыть HTML фрейма', 'wide')
+      return '<article>' + text + '</article>'
+    })
+    .join('')
+  show(
+    'Состав снимка',
+    '<section><article><b>Доступны тексты JS · ' +
+      c.withText +
+      ' из ' +
+      c.scriptPaths +
+      '</b>' +
+      hint('Уникальные пути без параметров. Совпадение пути не подтверждает версию или исполнение скрипта.') +
+      hint(
+        'Без статуса HTTP · ' +
+          c.unknownStatus +
+          ' из ' +
+          report.entries.length +
+          '. События CSS и CSP · ' +
+          c.stylesheetViolations +
+          '. Ошибки ресурсов · ' +
+          c.resourceErrors +
+          '.',
+      ) +
+      hint(
+        'Сохранено документов фреймов · ' +
+          c.frameDocuments +
+          '. Ссылок iframe в HTML · ' +
+          c.frameTags +
+          '.',
+      ) +
+      (!report.extended
+        ? hint('Для HTML доступных вложенных страниц выберите «Ещё → Снимок с фреймами» на открытой вкладке.')
+        : '') +
+      '</article>' +
+      frames +
+      '</section>' +
+      (c.missing.length
+        ? '<h2>Нет текста · ' +
+          c.missing.length +
+          '</h2>' +
+          hint('Показаны первые 80 путей. Анализ не запрашивает их повторно.') +
+          c.missing
+            .slice(0, 80)
+            .map((s) => '<p>' + mono(s) + '</p>')
+            .join('')
+        : '') +
+      btn('saveCoverage', 'Сохранить сводку JSON', 'wide'),
+  )
+}

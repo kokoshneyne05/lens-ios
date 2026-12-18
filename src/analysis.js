@@ -1,3 +1,4 @@
+import { coverage } from './snapshots.js'
 import { packets, csvPackets } from './packets.js'
 import { parse } from 'parse5'
 import { inspectJS, permissions } from './review.js'
@@ -107,6 +108,26 @@ function signals(file, index, custom) {
     if (!m) continue
     let count = 1
     while (count < 1000 && pattern.exec(file.text)) count++
+    if (
+      title === 'Длинная кодированная строка' &&
+      count === 1 &&
+      file.text.slice(Math.max(0, m.index - 22), m.index).toLowerCase() === 'data:video/mp4;base64,'
+    ) {
+      let known = false
+      try {
+        known = atob(m[0].slice(0, 24)).slice(4, 8) === 'ftyp'
+      } catch {}
+      if (known) {
+        out.push({
+          level: 2,
+          title: 'Встроенное видео · MP4',
+          offset: m.index,
+          count,
+          help: 'Метка data:video/mp4 и заголовок ftyp. Это не проверка целостности или безопасности контейнера.',
+        })
+        continue
+      }
+    }
     out.push({ level, title, offset: m.index, count, help })
   }
   for (const word of custom) {
@@ -229,6 +250,7 @@ function resource(r, kind, page = '') {
   return {
     url,
     kind,
+    frame: num(r?.frame),
     type: typeFor(url, txt(r?.mime)),
     from,
     host,
@@ -255,6 +277,8 @@ function resource(r, kind, page = '') {
 export function analyze(input, markers = []) {
   const report = {
     kind: input.kind,
+    frames: [],
+    extended: input.extended === true,
     title: '',
     files: [],
     dom: [],
@@ -313,6 +337,8 @@ export function analyze(input, markers = []) {
     report.storage = input.storage ? normalizeStore(input.storage) : null
     report.journal = list(input.journal?.events, 400).map((e) => ({
       kind: txt(e?.kind, 12),
+      frame: num(e?.frame),
+      disposition: ['report', 'enforce'].includes(e?.disposition) ? e.disposition : '',
       tag: txt(e?.tag, 60),
       url: e?.url ? cleanURL(e.url) : '',
       ms: num(e?.ms),
@@ -320,7 +346,30 @@ export function analyze(input, markers = []) {
       length: num(e?.length),
     }))
     if (input.journal?.limited) report.notes.push('Журнал событий ограничен по объёму.')
-    report.entries = list(input.resources).map((r) => resource(r, 'WebKit', report.title))
+    for (const f of list(input.frames, 8)) {
+      const row = {
+        id: num(f?.id),
+        parent: num(f?.parent),
+        depth: num(f?.depth),
+        url: f?.url ? cleanURL(f.url) : '',
+        allow: list(f?.allow, 24).map((v) => txt(v, 48)),
+        state: txt(f?.state, 24),
+        limited: f?.limited === true,
+        scripts: num(f?.scripts),
+        canvas: num(f?.canvas),
+        entries: num(f?.entries),
+        observed: num(f?.observed),
+        journal: f?.journal === true,
+        errors: num(f?.errors),
+        isolated: f?.isolated === true,
+        secure: f?.secure === true,
+      }
+      if (typeof f?.html === 'string' && f.html.length > 0) {
+        row.file = add({ name: 'Frame-' + row.id + '.html', role: 'frame', text: f.html, url: row.url })
+      }
+      report.frames.push(row)
+    }
+    report.entries = list(input.resources, 2700).map((r) => resource(r, 'WebKit', report.title))
     report.calls = list(input.traffic, 500).map((r) => ({
       ...resource(r, 'API', report.title),
       script: r?.script ? cleanURL(r.script) : '',
@@ -451,13 +500,17 @@ export function analyze(input, markers = []) {
     }
     report.title = report.files[0]?.url || txt(input.files?.[0]?.name) || 'Локальные данные'
   }
+  report.coverage = coverage(report)
   report.findings.sort((a, b) => a.level - b.level)
   report.notes = [...new Set(report.notes)]
   return report
 }
 export function summary(r) {
   return {
-    version: 2,
+    version: 3,
+    extended: r.extended,
+    frames: r.frames,
+    coverage: r.coverage,
     kind: r.kind,
     files: r.files.map(({ text, ...rest }) => rest),
     findings: r.findings.map(({ file, title, line, column, count, level }) => ({

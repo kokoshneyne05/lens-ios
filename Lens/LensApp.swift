@@ -3,103 +3,69 @@ import WebKit
 import UniformTypeIdentifiers
 
 extension Color {
-    static let lens = Color(red: 0.37, green: 0.94, blue: 0.76)
-    static let coal = Color(red: 0.043, green: 0.059, blue: 0.078)
-    static let panel = Color(red: 0.075, green: 0.098, blue: 0.129)
+    static let lens = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ?
+        UIColor(red:0.37,green:0.94,blue:0.76,alpha:1) : UIColor(red:0.0,green:0.43,blue:0.34,alpha:1)
+    })
+    static let coal = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ?
+        UIColor(red:0.043,green:0.059,blue:0.078,alpha:1) : UIColor(red:0.94,green:0.96,blue:0.97,alpha:1)
+    })
+    static let panel = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ?
+        UIColor(red:0.082,green:0.11,blue:0.145,alpha:1) : UIColor.white
+    })
 }
 
 @main
 struct LensApp: App {
     var body: some Scene {
         WindowGroup {
-            Tabs().tint(Color.lens).preferredColorScheme(.dark)
+            Tabs().tint(Color.lens)
         }
     }
 }
 
 private struct Tabs: View {
-    @State private var tabs: [BrowserTab] = [BrowserTab()]
-    @State private var active = 0
+    @StateObject private var model = BrowserWorkspace()
+    @Environment(\.scenePhase) private var phase
     @State private var listing = false
-    @State private var parents: [UUID:UUID] = [:]
-
-    private func close(_ item: BrowserTab) {
-        let focused = tabs[min(active, tabs.count - 1)].id
-        let returnTo = item.id == focused ? parents[item.id] : focused
-        item.endRecording()
-        item.closeLogin()
-        if let file = item.pendingFile { GameLibrary.shared.cancel(file) }
-        item.cancel()
-        item.web.stopLoading()
-        tabs.removeAll { $0.id == item.id }
-        parents[item.id] = nil
-        if tabs.isEmpty { tabs = [BrowserTab()] }
-        active = tabs.firstIndex(where: { $0.id == returnTo }) ?? min(active, tabs.count-1)
-    }
-
-    private func add(_ url: URL? = nil, from tab: BrowserTab) {
-        guard tabs.count < 8 else { tab.message = "Закройте одну из восьми вкладок."; return }
-        let inherit = url.flatMap { target in
-            tab.web.url.map { tab.live && Documents.sameOrigin($0, target) }
-        } ?? false
-        let next = BrowserTab(preview: url, parentStore: inherit ? tab.web.configuration.websiteDataStore : nil)
-        parents[next.id] = tab.id
-        tabs.append(next)
-        active = tabs.count - 1
-        if let url { next.open(url.absoluteString) }
-    }
+    @State private var started = false
 
     var body: some View {
-        let tab = tabs[min(active,tabs.count-1)]
-        BrowserScreen(tab: tab, count: tabs.count, showTabs: { listing = true },
-                      launch: { add($0, from: tab) }, exitPreview: { close(tab) })
+        let tab = model.current
+        BrowserScreen(tab: tab, count: model.tabs.count, showTabs: { listing = true },
+                      launch: { _ = model.add($0) }, exitPreview: { model.close(tab) })
             .id(tab.id)
             .sheet(isPresented: $listing) {
-                NavigationStack {
-                    List {
-                        ForEach(tabs) { item in
-                            HStack {
-                                Button {
-                                    active = tabs.firstIndex(where: { $0.id == item.id }) ?? 0
-                                    listing = false
-                                } label: {
-                                    HStack {
-                                        Image(systemName: item.previewURL == nil ? "globe" : "app.badge")
-                                        VStack(alignment: .leading) {
-                                            Text(item.title).foregroundStyle(.white).lineLimit(1)
-                                            Text((item.previewURL == nil ? "" : "PWA · ") + (item.web.url?.host ?? "Lens"))
-                                                .font(.caption).foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        if item.id == tab.id { Image(systemName: "checkmark") }
-                                    }.contentShape(Rectangle())
-                                }
-                                Button { close(item) } label: {
-                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).frame(width: 36,height: 44)
-                                }.accessibilityLabel("Закрыть")
-                            }.buttonStyle(.borderless)
-                        }
-                    }
-                    .navigationTitle("Вкладки")
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) { Button("Готово") { listing = false } }
-                        ToolbarItem(placement: .primaryAction) {
-                            Button { add(from: tab); listing = false } label: { Label("Новая вкладка",systemImage:"plus") }
-                                .disabled(tabs.count>=8)
-                        }
-                    }
+                WorkspaceTabs(model: model)
+            }
+            .environmentObject(model)
+            .onAppear {
+                if !started {
+                    started = true
+                    if tab.preferences.loadActive { tab.continuePage() }
                 }
             }
+            .onChange(of: phase) { value in
+                if value != .active { model.save() }
+                else { model.current.resume() }
+            }
+            .alert("Вкладки", isPresented: Binding(get:{ model.warning != nil },set:{ if !$0 { model.warning = nil } })) {
+                Button("Закрыть",role:.cancel){}
+            } message: { Text(model.warning ?? "") }
     }
 }
 
+
 private enum Panel: String, Identifiable {
-    case settings, modules, standalone, share, downloads
+    case settings, modules, standalone, share, downloads, storage, recovery
     var id: String { rawValue }
 }
 
 private struct BrowserScreen: View {
     @ObservedObject var tab: BrowserTab
+    @EnvironmentObject private var workspace: BrowserWorkspace
     let count: Int
     let showTabs: () -> Void
     let launch: (URL) -> Void
@@ -113,6 +79,7 @@ private struct BrowserScreen: View {
     @State private var noMatch = false
     @State private var pendingLaunch: URL?
     @State private var pinNotice = false
+    @State private var frameNotice = false
 
     private func startPWA(_ raw: String) {
         guard tab.javaScript else {
@@ -123,11 +90,26 @@ private struct BrowserScreen: View {
         catch { tab.message = error.localizedDescription }
     }
 
+    private var preferredTheme: ColorScheme? {
+        switch tab.preferences.theme {
+        case .light: return .light
+        case .dark: return .dark
+        case .automatic: return nil
+        }
+    }
+
     var body: some View {
         browserWithPanels
+            .preferredColorScheme(preferredTheme)
             .alert("Lens", isPresented: messagePresented) {
                 Button("Закрыть", role: .cancel) {}
             } message: { Text(tab.message ?? "") }
+            .confirmationDialog("Снять главный документ и доступные фреймы этого источника?",isPresented:$frameNotice,titleVisibility:.visible) {
+                Button("Сделать расширенный снимок") { tab.inspect("extended") }
+                Button("Отмена",role:.cancel){}
+            } message: {
+                Text("Текущий DOM и встроенный код могут содержать личные данные. Дополнительных запросов к сайту нет. Перед отправкой проверьте ZIP.")
+            }
             .alert("Закрепить на стартовой странице?", isPresented: $pinNotice) {
                 Button("Сохранить") {
                     if let url = tab.web.url { tab.pin(url, standalone: tab.previewURL != nil) }
@@ -154,6 +136,12 @@ private struct BrowserScreen: View {
     private func panelContent(_ item: Panel) -> some View {
         switch item {
         case .downloads: DownloadsPanel(tab: tab)
+        case .storage:
+            NavigationStack {
+                StoragePanel(tab:tab)
+                    .toolbar { ToolbarItem(placement:.confirmationAction){ Button("Готово"){panel=nil} } }
+            }
+        case .recovery: RecoveryPanel(tab:tab)
         case .settings: Options(tab: tab, modules: false)
         case .modules: Options(tab: tab, modules: true)
         case .standalone:
@@ -216,7 +204,7 @@ private struct BrowserScreen: View {
 
     private var browserContent: some View {
         VStack(spacing: 0) {
-            if tab.live { livePage } else { home }
+            if tab.pendingRestore != nil { restoredPage } else if tab.live { livePage } else { home }
             Divider()
             if !tab.live { homeBar }
             else if tab.previewURL != nil { previewBar }
@@ -242,6 +230,15 @@ private struct BrowserScreen: View {
     private var livePage: some View {
         if tab.previewURL == nil { topBar }
         if tab.loading { ProgressView(value: tab.progress).progressViewStyle(.linear) }
+        if tab.showRecovery {
+            HStack {
+                Button { panel = .recovery } label: {
+                    Label(tab.stopped ? "Страница остановлена" : "Долго загружается?", systemImage:"stethoscope")
+                }
+                Spacer()
+                Button { tab.showRecovery = false } label: { Image(systemName:"xmark").frame(width:36,height:38) }
+            }.font(.subheadline.bold()).padding(.horizontal,14).background(Color.lens.opacity(0.1))
+        }
         if tab.trackingGame { recordingButton }
         BrowserSurface(web: tab.web)
         if finding { findBar }
@@ -285,14 +282,12 @@ private struct BrowserScreen: View {
             if tab.live && !focused && tab.web.url?.scheme == "http" {
                 Image(systemName: "lock.open.fill").foregroundStyle(.orange).accessibilityLabel("HTTP без шифрования")
             } else {
-                Image(systemName: tab.live && !focused ? "globe" : "magnifyingglass").foregroundStyle(.secondary)
+                Image(systemName: !tab.persistent ? "eye.slash.fill" : (tab.live && !focused ? "globe" : "magnifyingglass")).foregroundStyle(.secondary)
             }
-            TextField(tab.preferences.allowHTTP ? "Адрес · HTTP или HTTPS" : "Адрес сайта · HTTPS", text: $address)
+            TextField(tab.preferences.search != .disabled ? "Адрес или поиск" : (tab.preferences.allowHTTP ? "Адрес · HTTP или HTTPS" : "Адрес сайта · HTTPS"), text: $address)
                 .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                 .focused($focused).submitLabel(.go)
-                .onSubmit {
-                    focused = false; tab.open(address)
-                }
+                .onSubmit { navigate() }
             if focused && !address.isEmpty {
                 Button { address = "" } label: { Image(systemName: "xmark.circle.fill") }.accessibilityLabel("Очистить")
             } else if tab.live {
@@ -303,8 +298,110 @@ private struct BrowserScreen: View {
             }
         }
         .padding(.horizontal, 14).frame(minHeight: 46).background(Color.panel, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(focused ? Color.lens : Color.white.opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(focused ? Color.lens : Color.primary.opacity(0.12)))
     }
+
+    private var modeButton: some View {
+        Menu {
+            Button { _ = workspace.add(privateMode: false) } label: { Label("Обычная вкладка",systemImage:"globe") }
+            Button { _ = workspace.add(privateMode: true) } label: { Label("Приватная вкладка",systemImage:"eye.slash") }
+            Button { panel = .storage } label: { Label("Хранилище",systemImage:"externaldrive") }
+            Button { panel = .settings } label: { Label("Настройки",systemImage:"slider.horizontal.3") }
+        } label: {
+            HStack(spacing:6) {
+                Image(systemName:tab.persistent ? "internaldrive" : "eye.slash")
+                Text(tab.storageLabel).font(.caption.bold())
+                Image(systemName:"chevron.down").font(.caption2)
+            }.padding(.horizontal,12).frame(minHeight:40)
+                .foregroundStyle(tab.persistent ? Color.lens : Color.purple)
+                .background((tab.persistent ? Color.lens : Color.purple).opacity(0.13),in:Capsule())
+        }
+    }
+
+    private var restoredPage: some View {
+        VStack(spacing:18) {
+            HStack {
+                Label("Lens",systemImage:"viewfinder.circle.fill").font(.title2.bold()).foregroundStyle(Color.lens)
+                Spacer()
+                modeButton
+            }
+            Spacer()
+            Image(systemName:tab.previewURL == nil ? "rectangle.stack.fill" : "app.badge.fill")
+                .font(.system(size:44)).foregroundStyle(Color.lens)
+            Text(tab.previewURL == nil ? "Последняя вкладка" : "Приложение PWA").font(.subheadline).foregroundStyle(.secondary)
+            Text(tab.displayHost).font(.title2.bold()).multilineTextAlignment(.center)
+            Text(tab.location).font(.footnote.monospaced()).lineLimit(4).foregroundStyle(.secondary).textSelection(.enabled)
+            Button { tab.continuePage() } label: {
+                Label("Продолжить",systemImage:"arrow.right.circle.fill")
+                    .font(.headline).frame(maxWidth:.infinity,minHeight:50).foregroundStyle(Color.coal)
+                    .background(Color.lens,in:RoundedRectangle(cornerRadius:16))
+            }
+            Button("Закрыть вкладку") { workspace.close(tab) }
+            Spacer()
+            Text("При продолжении страница загрузится заново. Автозапуск доступен в настройках вкладок.")
+                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }.padding(22).frame(maxWidth:580)
+    }
+
+    private var addressLaunchpad: some View {
+        VStack(spacing:12) {
+            addressBar
+            Button { navigate() } label: {
+                HStack {
+                    Text(tab.preferences.search == .disabled ? "Открыть сайт" : "Перейти или найти").font(.headline)
+                    Spacer()
+                    Image(systemName:"arrow.right").font(.headline)
+                }.padding(.horizontal,18).frame(minHeight:50).foregroundStyle(Color.coal)
+                    .background(Color.lens,in:RoundedRectangle(cornerRadius:15))
+            }
+            HStack(spacing:10) {
+                shortcut("Исходник","doc.text") { focused = false; tab.fetch(address) }
+                shortcut("Как PWA","app.badge") { focused = false; startPWA(address) }
+            }
+            if !tab.persistent {
+                Label("Данные сайта исчезнут при закрытии. Загрузки и ваши закладки останутся.",systemImage:"eye.slash")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if tab.preferences.pwaSession == .temporary {
+                Button("PWA настроены как приватные. Изменить") { panel = .settings }.font(.caption)
+            }
+        }
+        .padding(14).background(LinearGradient(colors:[Color.lens.opacity(0.13), Color.panel.opacity(0.6)],
+                                             startPoint:.topLeading,endPoint:.bottomTrailing),
+                                  in:RoundedRectangle(cornerRadius:23))
+        .overlay(RoundedRectangle(cornerRadius:23).stroke(Color.lens.opacity(0.16)))
+    }
+
+    @ViewBuilder private var lastClosed: some View {
+        if tab.persistent, let mark = workspace.closed.first {
+            VStack(alignment:.leading,spacing:9) {
+                HStack {
+                    Text("Недавно закрыто").font(.headline)
+                    Spacer()
+                    Button("Вкладки",action:showTabs).font(.footnote.bold())
+                }
+                Button { _ = workspace.reopen(mark) } label: {
+                    HStack(spacing:12) {
+                        Image(systemName:mark.isPWA ? "app.badge" : "clock.arrow.circlepath")
+                            .font(.title3).foregroundStyle(Color.lens).frame(width:36,height:36)
+                            .background(Color.lens.opacity(0.12),in:RoundedRectangle(cornerRadius:11))
+                        VStack(alignment:.leading,spacing:4) {
+                            Text(mark.host).font(.subheadline.bold()).lineLimit(1)
+                            Text(mark.address).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer()
+                        Image(systemName:"arrow.up.right").font(.caption)
+                    }.padding(13).background(Color.panel,in:RoundedRectangle(cornerRadius:16))
+                }.buttonStyle(.plain)
+                .contextMenu { Button("Убрать из списка",role:.destructive){workspace.forget(mark)} }
+            }
+        }
+    }
+
+    private func navigate() {
+        focused = false
+        tab.open(tab.preferences.search.destination(address))
+    }
+
 
     private var home: some View {
         ScrollView {
@@ -312,7 +409,7 @@ private struct BrowserScreen: View {
                 HStack {
                     Label("Lens",systemImage:"viewfinder.circle.fill").font(.title.bold()).foregroundStyle(Color.lens)
                     Spacer()
-                    Label("Приватно",systemImage:"lock").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                    modeButton
                 }.padding(.top,8)
                 if !tab.location.isEmpty {
                     Button { tab.live = true; address = tab.location } label: {
@@ -320,27 +417,15 @@ private struct BrowserScreen: View {
                             Image(systemName:"arrow.uturn.left.circle.fill").font(.title)
                             VStack(alignment:.leading,spacing:3) {
                                 Text("Вернуться во вкладку").font(.footnote)
-                                Text(tab.title).foregroundStyle(.white).font(.headline).lineLimit(1)
+                                Text(tab.title).foregroundStyle(.primary).font(.headline).lineLimit(1)
                             }
                             Spacer()
                             Image(systemName:"chevron.right")
                         }.padding(14).background(Color.lens.opacity(0.10),in:RoundedRectangle(cornerRadius:16))
                     }
                 }
-                VStack(spacing:12) {
-                    addressBar
-                    Button { focused = false; tab.open(address) } label: {
-                        Label("Открыть сайт",systemImage:"globe").font(.headline)
-                            .frame(maxWidth:.infinity,minHeight:48).foregroundStyle(Color.coal)
-                            .background(Color.lens,in:RoundedRectangle(cornerRadius:14))
-                    }
-                    HStack(spacing:10) {
-                        shortcut("Исходник","doc.text") { focused = false; tab.fetch(address) }
-                        shortcut("Как PWA","app.badge") { focused = false; startPWA(address) }
-                    }
-                    Text("«Исходник» загружает текст по HTTPS без cookies и запуска скриптов. «Как PWA» откроет отдельную вкладку для проверки запуска с экрана «Домой».")
-                        .foregroundStyle(.secondary).font(.footnote).fixedSize(horizontal:false,vertical:true)
-                }
+                addressLaunchpad
+                lastClosed
                 if !tab.pins.isEmpty {
                     Text("Закреплено").font(.headline)
                     ScrollView(.horizontal,showsIndicators:false) {
@@ -353,7 +438,7 @@ private struct BrowserScreen: View {
                                     VStack(alignment:.leading,spacing:7) {
                                         Label(pin.standalone ? "PWA" : "Сайт",systemImage:pin.standalone ? "app.badge" : "bookmark")
                                             .font(.caption.bold())
-                                        Text(pin.name).font(.subheadline.bold()).lineLimit(1).foregroundStyle(.white)
+                                        Text(pin.name).font(.subheadline.bold()).lineLimit(1).foregroundStyle(.primary)
                                         Text(URL(string:pin.address)?.host ?? pin.address).font(.caption).lineLimit(1).foregroundStyle(.secondary)
                                     }.frame(width:138,alignment:.leading).padding(13).background(Color.panel,in:RoundedRectangle(cornerRadius:16))
                                 }.contextMenu {
@@ -363,13 +448,17 @@ private struct BrowserScreen: View {
                         }
                     }
                 }
-                Text("Инструменты").font(.headline)
+                HStack {
+                    Text("Инструменты").font(.headline)
+                    Spacer()
+                    Button { panel = .storage } label: { Label("Хранилище",systemImage:"externaldrive") }.font(.footnote.bold())
+                }
                 VStack(spacing:0) {
                     row("Расширения","Blur · 10 переключателей · включено \(tab.preferences.modules.count)","puzzlepiece.extension"){ panel = .modules }
                     Divider().padding(.leading,50)
                     row("Загрузки", "Папки игр, источники и экспорт ZIP", "arrow.down.circle") { panel = .downloads }
                     Divider().padding(.leading,50)
-                    row("Открыть файлы","HAR, PCAP, PCAPNG, CSV, HTML, JS, CSS, JSON…","folder"){ importFiles = true }
+                    row("Открыть файлы","ZIP Lens, HAR, PCAP, CSV, HTML, JS, CSS…","folder"){ importFiles = true }
                     Divider().padding(.leading,50)
                     row("Декодер","Base64, Hex, URL, Gzip, Unicode","curlybraces"){ tool("decode") }
                     Divider().padding(.leading,50)
@@ -381,7 +470,7 @@ private struct BrowserScreen: View {
 
     private func shortcut(_ label: String,_ symbol: String,_ run: @escaping () -> Void) -> some View {
         Button(action:run) {
-            Label(label,systemImage:symbol).font(.subheadline.bold()).foregroundStyle(.white)
+            Label(label,systemImage:symbol).font(.subheadline.bold()).foregroundStyle(.primary)
                 .frame(maxWidth:.infinity,minHeight:46).background(Color.panel,in:RoundedRectangle(cornerRadius:13))
         }
     }
@@ -392,7 +481,7 @@ private struct BrowserScreen: View {
             HStack(spacing: 12) {
                 Image(systemName: symbol).frame(width: 24)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).foregroundStyle(.white).font(.subheadline.bold())
+                    Text(title).foregroundStyle(.primary).font(.subheadline.bold())
                     Text(detail).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -411,14 +500,17 @@ private struct BrowserScreen: View {
     private func barLabel(_ title: String, _ symbol: String) -> some View {
         VStack(spacing:4) {
             Image(systemName:symbol).font(.system(size:18, weight:.semibold)).frame(height:23)
-            Text(title).font(.system(size:10,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.73)
-        }.frame(maxWidth:.infinity,minHeight:54).contentShape(Rectangle())
+            if !tab.preferences.compactBar {
+                Text(title).font(.system(size:10,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.73)
+            }
+        }.frame(maxWidth:.infinity,minHeight:tab.preferences.compactBar ? 44 : 54).contentShape(Rectangle())
+        .accessibilityLabel(title)
     }
     private var homeBar: some View {
         HStack(spacing:0) {
             barItem("Настройки","slider.horizontal.3"){ panel = .settings }
             barItem("Расширения","puzzlepiece.extension"){ panel = .modules }
-            barItem("Вкладки","\(count).square",showTabs)
+            barItem("Вкладки · \(count)","square.on.square",showTabs)
         }
     }
     private var toolbar: some View {
@@ -427,7 +519,7 @@ private struct BrowserScreen: View {
             barItem("Элемент","scope"){ focused = false; tab.edit() }
             barItem("Код","chevron.left.forwardslash.chevron.right"){ focused = false; tab.inspect("code") }
             barItem("Сеть","waveform.path.ecg"){ focused = false; tab.inspect("network") }
-            barItem("Вкладки","\(count).square",showTabs)
+            barItem("Вкладки · \(count)","square.on.square",showTabs)
             more
         }
     }
@@ -436,24 +528,29 @@ private struct BrowserScreen: View {
             barItem("Закрыть","xmark",exitPreview)
             Button { panel = .standalone } label: {
                 VStack(spacing:2) {
-                    Text(tab.web.url?.scheme == "http" ? "PWA · HTTP" : "PWA ⌃").lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(tab.web.url?.scheme == "http" ? Color.orange : Color.lens).font(.caption.bold())
+                    Text(!tab.persistent ? "Приватно" : (tab.web.url?.scheme == "http" ? "PWA · HTTP" : "PWA ⌃")).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(tab.web.url?.scheme == "http" ? Color.orange : Color.lens).font(.caption.bold())
                     Text(tab.web.url?.host ?? tab.previewURL?.host ?? "Lens").lineLimit(1)
                         .font(.caption2).foregroundStyle(.secondary)
                 }.frame(maxWidth:.infinity,minHeight:48)
             }
             barItem("Элемент","scope"){ tab.edit() }
             barItem("Код","chevron.left.forwardslash.chevron.right"){ tab.inspect("code") }
-            barItem("Сеть","waveform.path.ecg"){ tab.inspect("network") }
+            barItem("Запуск","stethoscope"){ panel = .recovery }
             more
         }
     }
     private var more: some View {
         Menu {
+            if tab.previewURL != nil {
+                Button { panel = .recovery } label: { Label("Игра не загружается?",systemImage:"stethoscope") }
+            }
+            Button { panel = .storage } label: { Label("Хранилище сайта",systemImage:"internaldrive") }
             Button { panel = .downloads } label: { Label("Загрузки", systemImage: "arrow.down.circle") }
             if tab.isGameCloud {
                 Button { tab.openBlur() } label: { Label("Blur · ZIP", systemImage: "doc.zipper") }
             }
             Section("Инспектор") {
+                Button { frameNotice = true } label: { Label("Снимок с фреймами",systemImage:"rectangle.stack.badge.plus") }
                 Button { tab.inspect() } label: { Label("Полный снимок",systemImage:"viewfinder") }
                 if tab.web.url?.scheme == "https" {
                     Button { tab.fetch(tab.location) } label: { Label("Исходный ответ · новый GET",systemImage:"doc.text") }
@@ -509,14 +606,95 @@ private struct BrowserScreen: View {
     }
 }
 
-private struct Options: View {
+private struct SessionSettings: View {
     @ObservedObject var tab: BrowserTab
-    let modules: Bool
-    @State private var clearSaved = false
-    @State private var cleared = false
-    @Environment(\.dismiss) var dismiss
+    private func setting<T>(_ key: WritableKeyPath<BrowserPreferences,T>) -> Binding<T> {
+        Binding(get: { tab.preferences[keyPath:key] }, set: { value in tab.change { $0[keyPath:key] = value } })
+    }
 
-    @ViewBuilder private var accessOptions: some View {
+    var body: some View {
+        Form {
+
+        Section {
+            Toggle("Восстанавливать вкладки",isOn:setting(\.restoreTabs))
+            Toggle("Загружать активную при старте",isOn:setting(\.loadActive))
+                .disabled(!tab.preferences.restoreTabs || tab.preferences.privateByDefault)
+            Toggle("Запоминать прокрутку",isOn:setting(\.rememberPosition))
+            Toggle("Начинать с приватной вкладки",isOn:setting(\.privateByDefault))
+            Picker("Недавно закрытые",selection:setting(\.recentLimit)) {
+                Text("Не хранить").tag(0)
+                ForEach([5,10,20,30],id:\.self){ Text("\($0)").tag($0) }
+            }
+            Stepper("Предел вкладок · \(tab.preferences.tabLimit)",value:setting(\.tabLimit),in:4...24)
+        } header: { Text("При запуске") } footer: {
+            Text("Сохраняются адреса без параметров запроса и фрагмента. Фоновые вкладки загружаются при выборе. Приватные окна не восстанавливаются. Снижение предела не закрывает страницы.")
+        }
+        Section {
+            Picker("Режим новых PWA",selection:setting(\.renderingMode)) {
+                ForEach(PWARendering.allCases,id:\.self) { Text($0.title).tag($0) }
+            }
+            Text(tab.preferences.renderingMode.detail).font(.footnote).foregroundStyle(.secondary)
+            Picker("Хранилище новых PWA",selection:setting(\.pwaSession)) {
+                ForEach(PWASession.allCases,id:\.self){ Text($0.title).tag($0) }
+            }
+            LabeledContent("Эта вкладка",value:tab.storageLabel)
+        } header: { Text("Сеанс сайта") } footer: {
+            Text(tab.preferences.pwaSession.description + " В приватной вкладке PWA всегда остаётся приватной. Выбор действует при следующем запуске PWA и не переносит существующие данные.")
+        }
+
+        }.navigationTitle("Вкладки и PWA").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct DisplaySettings: View {
+    @ObservedObject var tab: BrowserTab
+    private func setting<T>(_ key: WritableKeyPath<BrowserPreferences,T>) -> Binding<T> {
+        Binding(get: { tab.preferences[keyPath:key] }, set: { value in tab.change { $0[keyPath:key] = value } })
+    }
+
+    var body: some View {
+        Form {
+
+        Section {
+            Picker("Оформление",selection:setting(\.theme)) {
+                ForEach(Appearance.allCases,id:\.self) { Text($0.title).tag($0) }
+            }.pickerStyle(.segmented)
+            Toggle("Компактная панель",isOn:setting(\.compactBar))
+            Toggle("Навигация смахиванием",isOn:setting(\.swipeNavigation))
+            Picker("Поиск в адресной строке",selection:setting(\.search)) {
+                ForEach(SearchProvider.allCases,id:\.self){Text($0.title).tag($0)}
+            }
+        } header: { Text("Интерфейс") } footer: {
+            Text("Поиск отключён по умолчанию. При выборе сервиса текст запроса отправляется ему после нажатия «Перейти».")
+        }
+        Section {
+            Stepper("Общий масштаб · \(tab.preferences.zoom)%",value:setting(\.zoom),in:50...200,step:10)
+            if let url = tab.web.url, let host = url.host, tab.persistent {
+                Stepper("\(host) · \(tab.effectiveZoom)%",value:Binding(get:{ tab.effectiveZoom },set:{ percent in
+                    tab.change { $0.setZoom(percent, for:url) }
+                }),in:50...200,step:10)
+                Button("Использовать общий масштаб для сайта") { tab.change { $0.setZoom(nil,for:url) } }
+            }
+            if let scales = tab.preferences.siteScales, !scales.isEmpty {
+                Button("Сбросить масштабы сайтов · \(scales.count)") { tab.change { $0.siteScales = nil } }
+            }
+        } header: { Text("Размер страницы") } footer: {
+            Text("Для обычных вкладок масштаб запоминается отдельно по протоколу, хосту и порту. Приватные используют общий масштаб.")
+        }
+
+        }.navigationTitle("Вид и поиск").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct ConnectionsSettings: View {
+    @ObservedObject var tab: BrowserTab
+    private func setting<T>(_ key: WritableKeyPath<BrowserPreferences,T>) -> Binding<T> {
+        Binding(get: { tab.preferences[keyPath:key] }, set: { value in tab.change { $0[keyPath:key] = value } })
+    }
+
+    var body: some View {
+        Form {
+
         Section {
             Toggle("Открывать Telegram", isOn: setting(\.telegram))
             Toggle("Переходы из скриптов", isOn: setting(\.telegramRedirects)).disabled(!tab.preferences.telegram)
@@ -547,32 +725,73 @@ private struct Options: View {
             }
             Toggle("Новые окна", isOn: setting(\.popups))
             Toggle("Окна из скриптов", isOn: setting(\.automaticWindows))
-            Picker("Сеанс PWA", selection: setting(\.pwaSession)) {
-                ForEach(PWASession.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            if tab.previewURL != nil { Text("Текущий сеанс · " + tab.sessionMode.title).font(.footnote) }
-            Button("Очистить сохранённые данные PWA", role: .destructive) { clearSaved = true }
-                .confirmationDialog("Удалить cookies, кэш и данные всех сохранённых PWA? Это может завершить вход.", isPresented: $clearSaved, titleVisibility: .visible) {
-                    Button("Очистить", role: .destructive) {
-                        WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {
-                            cleared = true
-                        }
-                    }
-                }
-            if cleared { Text("Сохранённые данные очищены.").font(.footnote) }
-        } header: { Text("Сайты и сеансы") } footer: {
-            Text(tab.preferences.pwaSession.description + " Сеанс выбирается при запуске PWA. Разрешено одно дополнительное окно за раз. Файлы игр хранятся отдельно.")
+        } header: { Text("Переходы и окна") } footer: {
+            Text("Одновременно можно открыть одно дополнительное окно для входа или перехода на сайт.")
         }
         Section {
             Toggle("Менеджер загрузок", isOn: setting(\.downloads))
         } footer: {
             Text("В «Ещё → Загрузки» создайте папку для игры. При активной записи загрузки сохраняются в неё автоматически. Запись видна на панели вкладки.")
         }
+
+        }.navigationTitle("Ссылки и загрузки").navigationBarTitleDisplayMode(.inline)
     }
+}
+
+private struct Options: View {
+    @ObservedObject var tab: BrowserTab
+    let modules: Bool
+    @Environment(\.dismiss) var dismiss
 
     private func setting<T>(_ key: WritableKeyPath<BrowserPreferences,T>) -> Binding<T> {
         Binding(get: { tab.preferences[keyPath:key] }, set: { value in tab.change { $0[keyPath:key] = value } })
     }
+
+    @State private var confirmReset = false
+
+    private var settingsMenu: some View {
+        Group {
+            Section {
+                HStack(spacing:12) {
+                    Image(systemName:tab.persistent ? "internaldrive.fill" : "eye.slash.fill")
+                        .foregroundStyle(tab.persistent ? Color.lens : Color.purple).font(.title2)
+                    VStack(alignment:.leading,spacing:4){
+                        Text(tab.storageLabel).font(.headline)
+                        Text(tab.persistent ? "Вкладки и данные сайтов сохраняются по правилам WebKit." : "Данные сайта временные. Откройте обычную вкладку для сохранения.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                NavigationLink { SessionSettings(tab:tab) } label: { Label("Вкладки и PWA",systemImage:"square.on.square") }
+                NavigationLink { StoragePanel(tab:tab) } label: { Label("Хранилище и данные сайтов",systemImage:"externaldrive") }
+                NavigationLink { DisplaySettings(tab:tab) } label: { Label("Вид, масштаб и поиск",systemImage:"textformat.size") }
+            }
+            Section {
+                NavigationLink { ConnectionsSettings(tab:tab) } label: { Label("Ссылки, вход и загрузки",systemImage:"link") }
+                Toggle("JavaScript сайта",isOn: setting(\.javaScript))
+                Toggle("Блокировать сторонние скрипты",isOn: setting(\.blockThirdParty))
+                Toggle("Разрешить HTTP",isOn:setting(\.allowHTTP))
+                Toggle("Внешние ссылки",isOn:setting(\.externalLinks))
+            } header: { Text("Браузер") } footer: {
+                Text("HTTP не шифрует данные. Изменение HTTP, JavaScript и блокировки скриптов может перезагрузить страницу.")
+            }
+            Section {
+                Toggle("Читать код из Cache Storage",isOn:setting(\.includeCache))
+                Toggle("Web Inspector через Mac",isOn:setting(\.remoteInspector))
+            } header: { Text("Инспектор") } footer: {
+                Text("Чтение кэша доступно в полном снимке. Подключайте только доверенный Mac.")
+            }
+            Section {
+                Button("Сбросить настройки",role:.destructive){ confirmReset = true }
+                    .confirmationDialog("Вернуть начальные настройки и убрать сохранённые маркеры?",isPresented:$confirmReset,titleVisibility:.visible) {
+                        Button("Сбросить",role:.destructive) {
+                            tab.applyPreferences(BrowserPreferences())
+                            UserDefaults.standard.removeObject(forKey:"Lens.inspector.v2")
+                        }
+                    }
+            } footer: { Text("Lens 3.0 · Сброс не очищает данные WebKit, загрузки и закреплённые сайты.") }
+        }
+    }
+
 
     var body: some View {
         NavigationStack {
@@ -605,32 +824,7 @@ private struct Options: View {
                     } else { Text("Для импорта локальных расширений требуется iOS 18.4 или новее.").font(.footnote) }
                     #endif
                 } else {
-                    accessOptions
-                    Section {
-                        Toggle("Разрешить HTTP", isOn: setting(\.allowHTTP))
-                        Toggle("Внешние ссылки", isOn: setting(\.externalLinks))
-                    } header: { Text("Протоколы") } footer: {
-                        Text("Укажите http:// явно. HTTP не шифрует данные. Без схемы используется HTTPS. Ссылки ssh:, ftp:, mailto: и другие схемы можно передать приложению iOS после подтверждения в обычной вкладке и PWA.")
-                    }
-                    Section {
-                        Toggle("JavaScript сайта",isOn: setting(\.javaScript))
-                        Toggle("Блокировать сторонние скрипты",isOn: setting(\.blockThirdParty))
-                        Stepper("Масштаб · \(tab.preferences.zoom)%", value:setting(\.zoom),in:50...200,step:10)
-                    } header: { Text("Браузер") } footer: {
-                        Text("Настройки сохраняются на устройстве и применяются при переключении вкладок. Изменение HTTP, JavaScript или блокировки перезагружает разрешённый сайт.")
-                    }
-                    Section {
-                        Toggle("Читать код из Cache Storage",isOn:setting(\.includeCache))
-                        Toggle("Web Inspector через Mac",isOn:setting(\.remoteInspector))
-                    } footer: {
-                        Text("Код из кэша доступен в полном снимке. Подключайте только доверенный Mac. Загрузки игр и сохранённые сеансы PWA могут оставаться на устройстве.")
-                    }
-                    Section {
-                        Button("Сбросить настройки",role:.destructive) {
-                            tab.applyPreferences(BrowserPreferences())
-                            UserDefaults.standard.removeObject(forKey:"Lens.inspector.v2")
-                        }
-                    } footer: { Text("Закреплённые сайты останутся на стартовой странице. Для удаления удерживайте карточку.") }
+                    settingsMenu
                 }
             }
             .disabled(tab.configuring)

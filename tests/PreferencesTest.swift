@@ -12,7 +12,7 @@ struct PreferencesTest {
         store.set(Data(old.utf8), forKey: "Lens.browser.v2")
         let migrated = BrowserPreferences.read(from: store)
         precondition(migrated.zoom == 120 && migrated.allowHTTP && migrated.externalLinks && migrated.modules.contains("links"))
-        precondition(migrated.telegram && migrated.navigation == .inside && migrated.downloads && migrated.pwaSession == .temporary)
+        precondition(migrated.telegram && migrated.navigation == .inside && migrated.downloads && migrated.pwaSession == .saved)
         var policy = migrated
         let bot = URL(string: "https://t.me/ExampleBot?start=launch_21%2Dabc")!
         precondition(TelegramLink.appFallback(bot)?.absoluteString == "tg://resolve?domain=ExampleBot&start=launch_21%2Dabc")

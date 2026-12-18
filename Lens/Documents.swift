@@ -106,6 +106,9 @@ enum Documents {
             let data = try handle.read(upToCount: remaining + 1) ?? Data()
             remaining -= data.count
             guard remaining >= 0 else { throw LensError("Суммарный лимит файлов — 12 МБ.") }
+            if url.pathExtension.lowercased() == "zip" {
+                return Source(name: url.lastPathComponent, text:data.base64EncodedString(), role:"lenszip")
+            }
             if ["pcap", "cap", "pcapng"].contains(url.pathExtension.lowercased()) {
                 return Source(name: url.lastPathComponent, text: data.base64EncodedString(), role: "packets")
             }

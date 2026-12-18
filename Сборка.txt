@@ -1,8 +1,15 @@
-Lens 2.2 с Blur · сборка для iPhone
+Lens 3.0 • автоматическая сборка для iPhone
 
-Распакуйте только внешний ZIP. Вложенный Lens-source.zip содержит обновлённый проект Xcode и расширение Blur.
-1. Поместите Lens-source.zip в корень репозитория GitHub. Если в репозитории есть распакованный проект Lens.xcodeproj, workflow берёт его в первую очередь. В таком случае обновите и распакованные файлы или создайте новый репозиторий.
-2. Файл сборки должен лежать в репозитории по пути .github/workflows/unsigned.yml. Если папка .github не видна на iPhone, нажмите Add file → Create new file, укажите этот путь, вставьте текст видимого файла unsigned.yml и сохраните.
-3. Откройте Actions → Build Lens unsigned IPA → Run workflow. После сборки скачайте Lens-unsigned из раздела Artifacts. Для установки IPA на iPhone требуется подпись.
-4. После установки откройте сайт в Lens, войдите и запустите Blur. Вызовите Ещё → Blur · ZIP. Панель уже встроена. Копию Blur-Lens.js вручную устанавливать не нужно.
-5. Инструкция по входу, настройкам, папкам игр и расширению доступна в файле Инструкция.md.
+1. Распакуйте Lens-source.zip в корень репозитория с заменой файлов. На одном уровне должны лежать Lens, Lens.xcodeproj, scripts, tests и .github. Если приложение создало папку Lens-source, перенесите в корень её содержимое. Сохраните локальные изменения перед заменой.
+
+2. Проверьте, что в коммит входит .github/workflows/unsigned.yml и в этом файле есть push для main. На iPhone «Файлы» и веб-загрузчик могут скрывать .github. В этом случае скопируйте весь текст unsigned.yml.txt из архива и замените им файл по адресу
+   https://github.com/kokoshneyne05/lens-ios/edit/main/.github/workflows/unsigned.yml
+   Файлы unsigned.yml и unsigned.yml.txt в корне — резервные копии.
+
+3. Отправьте изменения в main. При включённых GitHub Actions сборка запустится автоматически. На GitHub это Commit changes в main, при работе через Git — commit и push. Вкладка сборки
+   https://github.com/kokoshneyne05/lens-ios/actions/workflows/unsigned.yml
+   В Prepare project должна отображаться версия 3.0. В режиме auto приоритет у распакованного проекта 3.0, даже если в корне остался старый ZIP. Папка node_modules для сборки IPA не нужна. Готовый локальный инспектор уже в проекте.
+
+4. После успешной сборки скачайте Artifacts → Lens-unsigned и распакуйте внешний архив. Внутри будут Lens-unsigned.ipa и файл SHA-256. Срок хранения артефакта составляет 7 дней. Для установки на обычный iPhone нужны действительная подпись и профиль. Приложение поддерживает iOS 16.4 и новее. Для импорта WebExtension нужна iOS 18.4.
+
+Ручной повтор доступен в Actions → Build Lens unsigned IPA → Run workflow → main → auto. Для сборки только из загруженного архива с именем Lens-source.zip выберите zip, для распакованного проекта — project. При первой установке одного ZIP недостаточно, GitHub читает сценарий только из .github/workflows. GitHub может учитывать минуты macOS в зависимости от тарифа и видимости репозитория.

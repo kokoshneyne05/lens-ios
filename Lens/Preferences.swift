@@ -48,7 +48,7 @@ struct BrowserPreferences: Codable, Equatable {
         set { scriptWindows = newValue }
     }
     var pwaSession: PWASession {
-        get { sessionMode ?? .temporary }
+        get { sessionMode ?? .saved }
         set { sessionMode = newValue }
     }
     private var diagnostics: Bool?
@@ -60,6 +60,63 @@ struct BrowserPreferences: Codable, Equatable {
     var downloads: Bool {
         get { fileManagerEnabled ?? true }
         set { fileManagerEnabled = newValue }
+    }
+    // Optional on disk, so previously stored settings migrate without discarding explicit choices.
+    private var pwaDisplay: PWARendering?
+    var renderingMode: PWARendering {
+        get { pwaDisplay ?? .standard }
+        set { pwaDisplay = newValue }
+    }
+    private var startPrivate: Bool?
+    private var restore: Bool?
+    private var autoResume: Bool?
+    private var closedLimit: Int?
+    private var maximumTabs: Int?
+    private var style: Appearance?
+    private var provider: SearchProvider?
+    private var simpleBar: Bool?
+    private var swipe: Bool?
+    private var retainScroll: Bool?
+    var siteScales: [String:Int]?
+    var privateByDefault: Bool {
+        get { startPrivate ?? false }
+        set { startPrivate = newValue }
+    }
+    var restoreTabs: Bool {
+        get { restore ?? true }
+        set { restore = newValue }
+    }
+    var loadActive: Bool {
+        get { autoResume ?? false }
+        set { autoResume = newValue }
+    }
+    var recentLimit: Int {
+        get { max(0, min(30, closedLimit ?? 10)) }
+        set { closedLimit = newValue }
+    }
+    var tabLimit: Int {
+        get { max(4, min(24, maximumTabs ?? 12)) }
+        set { maximumTabs = newValue }
+    }
+    var theme: Appearance {
+        get { style ?? .dark }
+        set { style = newValue }
+    }
+    var search: SearchProvider {
+        get { provider ?? .disabled }
+        set { provider = newValue }
+    }
+    var compactBar: Bool {
+        get { simpleBar ?? false }
+        set { simpleBar = newValue }
+    }
+    var swipeNavigation: Bool {
+        get { swipe ?? true }
+        set { swipe = newValue }
+    }
+    var rememberPosition: Bool {
+        get { retainScroll ?? true }
+        set { retainScroll = newValue }
     }
     var zoom = 100
     var modules: Set<String> = []
@@ -143,17 +200,17 @@ enum PWASession: String, Codable, CaseIterable {
 
     var title: String {
         switch self {
-        case .temporary: return "Отдельный"
+        case .temporary: return "Приватно"
         case .fromTab: return "Из вкладки"
-        case .saved: return "На устройстве"
+        case .saved: return "Общее хранилище"
         }
     }
 
     var description: String {
         switch self {
         case .temporary: return "Для каждого запуска создаётся отдельное временное хранилище."
-        case .fromTab: return "При запуске с открытого сайта PWA разделяет его временное хранилище. При запуске с главной страницы создаётся новое."
-        case .saved: return "Новые PWA используют общее хранилище Lens на устройстве. Сайт определяет срок действия входа. У Safari своё хранилище."
+        case .fromTab: return "На том же сайте PWA наследует хранилище вкладки. При запуске с главной страницы используется режим текущей вкладки."
+        case .saved: return "Обычные вкладки и PWA используют одно хранилище Lens на устройстве. Сайт определяет срок действия входа. У Safari своё хранилище."
         }
     }
 }

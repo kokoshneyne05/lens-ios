@@ -276,12 +276,49 @@ struct DownloadsPanel: View {
     @State private var export: ShareFile?
     @State private var working = false
     @State private var deleting = false
+    @State private var freeSpace: Int64?
+    @State private var spaceWarning = false
+
+    private func size(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    private func availableSpace() -> Int64? {
+        let home = URL(fileURLWithPath:NSHomeDirectory(), isDirectory:true)
+        return try? home.resourceValues(forKeys:[.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage
+    }
+
+    private func buildArchive(_ game: Game) {
+        working = true
+        Task {
+            defer { working = false; freeSpace = availableSpace() }
+            do {
+                let url = try await Task.detached(priority: .userInitiated) { try GameArchive.make(game) }.value
+                export = ShareFile(url: url)
+            } catch { library.notice = "Не удалось создать ZIP. " + error.localizedDescription }
+        }
+    }
+
+    private func singleFile(_ game: Game, _ file: GameFile) -> URL? {
+        guard GameFiles.safeName(file.filename, fallback:"") == file.filename, !file.filename.isEmpty else { return nil }
+        let url = GameFiles.directory(game).appendingPathComponent(file.filename)
+        return FileManager.default.fileExists(atPath:url.path) ? url : nil
+    }
+
 
     private var selected: Game? { library.game(tab.selectedGame) }
 
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    LabeledContent("Сохранено в Lens", value:size(library.games.reduce(0) { $0 + $1.totalBytes }))
+                    if let freeSpace { LabeledContent("Доступно для записи",value:size(freeSpace)) }
+                    if let selected { LabeledContent("Эта папка",value:size(selected.totalBytes)) }
+                } footer: {
+                    Text("Объём файлов по журналу загрузок. Место на устройстве оценивает iOS. Хранилище сайтов WebKit учитывается отдельно.")
+                }
                 Section {
                     TextField("Название игры", text: $name)
                     Button("Создать и выбрать папку") {
@@ -333,6 +370,9 @@ struct DownloadsPanel: View {
                                 Text("Запрос · " + file.original)
                                 ForEach(file.redirects.indices, id: \.self) { i in Text("→ " + file.redirects[i]) }
                                 Text("Ответ · " + file.final)
+                                if let url = singleFile(game,file) {
+                                    ShareLink(item:url) { Label("Сохранить или отправить файл",systemImage:"square.and.arrow.up") }
+                                } else { Text("Файл не найден на устройстве.").foregroundStyle(.secondary) }
                             }.font(.footnote).textSelection(.enabled)
                         }
                         if game.files.isEmpty { Text("Файлов WebKit пока нет.").foregroundStyle(.secondary) }
@@ -353,6 +393,8 @@ struct DownloadsPanel: View {
             }
             .disabled(working)
             .overlay { if working { ProgressView("Подготовка ZIP…").padding().background(.regularMaterial) } }
+            .onAppear { freeSpace = availableSpace() }
+            .onChange(of:library.transfers.count) { _ in freeSpace = availableSpace() }
             .navigationTitle("Загрузки")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } } }
@@ -380,16 +422,16 @@ struct DownloadsPanel: View {
                 Task { await tab.collectResources() }
             }.disabled(tab.web.url == nil || !tab.preferences.downloads)
             Button {
-                working = true
-                Task {
-                    defer { working = false }
-                    do {
-                        let url = try await Task.detached(priority: .userInitiated) { try GameArchive.make(game) }.value
-                        export = ShareFile(url: url)
-                    } catch { library.notice = "Не удалось создать ZIP. Проверьте свободное место." }
-                }
+                freeSpace = availableSpace()
+                if let freeSpace, freeSpace < game.exportEstimate { spaceWarning = true }
+                else { buildArchive(game) }
             } label: { Label("Сохранить папку в ZIP", systemImage: "doc.zipper") }
                 .disabled(tab.trackingGame || library.transfers.contains { $0.gameID == game.id })
+                .confirmationDialog("Для временного ZIP и его копии может потребоваться около " + size(game.exportEstimate) + ". Можно сохранить файлы по отдельности.",
+                                    isPresented:$spaceWarning, titleVisibility:.visible) {
+                    Button("Продолжить экспорт") { buildArchive(game) }
+                    Button("Отмена",role:.cancel){}
+                }
         } header: { Text(game.name) } footer: {
             Text("При записи файлы из этой вкладки сохраняются автоматически. Для ресурсов внутри сайта доступен журнал без содержимого. Остановите запись и дождитесь завершения загрузок перед экспортом.")
         }

@@ -26,6 +26,9 @@ struct GameFilesTest {
         precondition(copy.lastPathComponent == "game (3).bin")
         game.files.append(GameFile(filename:"game.bin",page:game.page,original:GameFiles.source(asset),
             final:GameFiles.source(asset),redirects:[],method:"GET",mime:"application/octet-stream",bytes:3))
+        var large = game
+        large.files.append(GameFile(filename:"large.bin",page:game.page,original:"",final:"",redirects:[],method:"GET",mime:"application/octet-stream",bytes:2_500_000_000))
+        precondition(large.totalBytes == 2_500_000_003 && large.exportEstimate > 5_000_000_000)
         let resource = GameResource(id:"one", page:game.page,url:GameFiles.source(asset),source:"fetch",
             transport:"h2",delivery:"",worker:false,bytes:3,transferred:20,status:200,duration:12,timestamp:1000)
         let batch = GameBatch(resources:[resource,resource],limited:false)

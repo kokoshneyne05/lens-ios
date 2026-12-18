@@ -138,3 +138,9 @@ enum GameFiles {
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 }
+
+extension Game {
+    var totalBytes: Int64 { files.reduce(0) { $0 + max(0, $1.bytes) } }
+    // Folder upload may require both the coordinator's temporary archive and a share copy.
+    var exportEstimate: Int64 { totalBytes * 2 + 1_048_576 }
+}

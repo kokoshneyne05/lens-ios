@@ -3,7 +3,53 @@ import WebKit
 
 @MainActor
 final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDelegate, WKUIDelegate {
-    let id = UUID()
+    let id: UUID
+    let persistent: Bool
+    @Published var showRecovery = false
+    @Published private(set) var stopped = false
+    @Published private(set) var rendering: PWARendering = .standard
+    private var watchdog: Task<Void, Never>?
+    private var pendingPage: URL?
+
+    func retry(_ mode: PWARendering) {
+        endRecording()
+        closeLogin()
+        rendering = previewURL == nil ? .standard : mode
+        showRecovery = false
+        stopped = false
+        web.stopLoading()
+        registerScripts()
+        stateChanged?()
+        if web.url != nil { web.reload() }
+        else if let url = pendingPage ?? lastKnownPage ?? previewURL { open(url.absoluteString) }
+    }
+
+    var stateChanged: (() -> Void)?
+    @Published private(set) var pendingRestore: TabBookmark?
+    private var scrollTarget: TabBookmark?
+    private var lastKnownPage: URL?
+    var storageLabel: String { persistent ? "На устройстве" : "Приватно" }
+    var displayHost: String { web.url?.host ?? pendingRestore?.host ?? "Стартовая" }
+    var effectiveZoom: Int { preferences.zoom(for: web.url, saved: persistent) }
+
+    func bookmark(parent: UUID?) -> TabBookmark? {
+        let saved = pendingRestore ?? scrollTarget
+        let position = preferences.rememberPosition ? saved?.offset ?? Double(web.scrollView.contentOffset.y) : 0
+        return TabBookmark(id: id, url: lastKnownPage ?? web.url ?? saved.flatMap { URL(string: $0.address) },
+                           start: previewURL, persistent: persistent, parent: parent, offset: position, game: selectedGame, profile: rendering)
+    }
+
+    func continuePage() {
+        guard let item = pendingRestore else { return }
+        guard item.permitted(preferences), !item.isPWA || javaScript else {
+            message = "Проверьте разрешение HTTP, переходы PWA и настройку JavaScript."
+            return
+        }
+        scrollTarget = item
+        pendingRestore = nil
+        open(item.address)
+    }
+
     let web: WKWebView
     let world = WKContentWorld.world(name: "Lens.Inspection")
     private var observations: [NSKeyValueObservation] = []
@@ -44,18 +90,22 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
     var documentID = UUID()
     private var requests: Task<Void, Never>?
 
-    init(preview: URL? = nil, parentStore: WKWebsiteDataStore? = nil) {
+    init(preview: URL? = nil, parentStore: WKWebsiteDataStore? = nil, privateTab: Bool = false,
+         restoring item: TabBookmark? = nil, newIdentity: Bool = false) {
+        id = newIdentity ? UUID() : (item?.id ?? UUID())
         previewURL = preview
         let config = WKWebViewConfiguration()
         let saved = BrowserPreferences.read()
-        let mode = preview == nil ? PWASession.temporary : saved.pwaSession
-        sessionMode = mode == .fromTab && parentStore == nil ? .temporary : mode
+        let mode = saved.session(pwa: preview != nil, privateTab: privateTab, hasParent: parentStore != nil)
+        sessionMode = item == nil ? mode : .saved
         switch sessionMode {
         case .temporary: config.websiteDataStore = .nonPersistent()
         case .fromTab: config.websiteDataStore = parentStore ?? .nonPersistent()
         case .saved: config.websiteDataStore = .default()
         }
+        persistent = config.websiteDataStore.isPersistent
         config.allowsInlineMediaPlayback = true
+        config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = .all
         config.preferences.javaScriptCanOpenWindowsAutomatically = saved.automaticWindows
         #if compiler(>=6.1)
@@ -67,13 +117,21 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
         #endif
         web = WKWebView(frame: .zero, configuration: config)
         super.init()
+        if preview != nil { rendering = item?.profile ?? saved.renderingMode }
+        if let item {
+            pendingRestore = item
+            lastKnownPage = URL(string: item.address)
+            location = item.address
+            title = item.host
+            if GameLibrary.shared.game(item.game) != nil { selectedGame = item.game }
+        }
         registerScripts()
         web.pageZoom = CGFloat(preferences.zoom) / 100
         web.isInspectable = preferences.remoteInspector
         configureBlocking(preferences.blockThirdParty)
         web.navigationDelegate = self
         web.uiDelegate = self
-        web.allowsBackForwardNavigationGestures = true
+        web.allowsBackForwardNavigationGestures = saved.swipeNavigation
         web.allowsLinkPreview = false
         web.underPageBackgroundColor = .systemBackground
         observe(\.url)
@@ -91,7 +149,13 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
     }
 
     private func sync() {
-        location = web.url?.absoluteString ?? ""
+        guard pendingRestore == nil else { return }
+        let previous = location
+        location = web.url?.absoluteString ?? lastKnownPage?.absoluteString ?? ""
+        if let page = web.url, !web.isLoading, Documents.webPage(page, allowHTTP: true) {
+            lastKnownPage = page
+            if location != previous { stateChanged?() }
+        }
         title = web.title.flatMap { $0.isEmpty ? nil : $0 } ?? web.url?.host ?? "Новая вкладка"
         back = web.canGoBack
         forward = web.canGoForward
@@ -107,26 +171,41 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
     private func registerScripts() {
         let controller = web.configuration.userContentController
         controller.removeAllUserScripts()
-        if let source = Self.tool("Observe") {
-            controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart,
-                                                  forMainFrameOnly: true, in: world))
+        if rendering == .clean { return }
+        if rendering == .standard, let source = Self.tool("Observe") {
+            let scope = """
+            (() => {
+              try { if (self !== top && (location.origin === 'null' || location.origin !== top.location.origin)) return }
+              catch { return }
+              \(source)
+            })()
+            """
+            controller.addUserScript(WKUserScript(source: scope, injectionTime: .atDocumentStart,
+                                                  forMainFrameOnly: false, in: world))
         }
         let extensions = preferences.modules.intersection(["streams", "calls"]).sorted()
-        if !extensions.isEmpty, let source = Self.tool("Traffic"),
+        if rendering == .standard, !extensions.isEmpty, let source = Self.tool("Traffic"),
            let encoded = try? JSONEncoder().encode(extensions) {
             let code = "(() => {const lensTraffic=" + String(decoding: encoded, as: UTF8.self) + ";\n" + source + "\n})();"
             controller.addUserScript(WKUserScript(source: code, injectionTime: .atDocumentStart,
                                                   forMainFrameOnly: true, in: .page))
         }
-        if let source = Self.tool("Modules"),
+        if rendering == .standard, let source = Self.tool("Modules"),
            let data = try? JSONEncoder().encode(preferences.modules.sorted()) {
             let code = source + "\n;globalThis.__lensModules(" + String(decoding: data, as: UTF8.self) + ");"
             controller.addUserScript(WKUserScript(source: code, injectionTime: .atDocumentEnd,
                                                   forMainFrameOnly: true, in: world))
         }
         if let previewURL, let source = Self.tool("Standalone"),
-           let encoded = try? JSONEncoder().encode(previewURL.absoluteString) {
-            let code = "(() => {const lensAllSites=" + (preferences.navigation == .inside ? "true" : "false") + ";const lensPreviewURL=" + String(decoding: encoded, as: UTF8.self) + ";\n" + source + "\n})();"
+           let encoded = try? JSONEncoder().encode(Documents.redacted(previewURL)) {
+            let light = rendering == .light ? "true" : "false"
+            let all = preferences.navigation == .inside ? "true" : "false"
+            let code = """
+            (() => {
+            const lensLight=\(light), lensAllSites=\(all), lensPreviewURL=\(String(decoding: encoded, as: UTF8.self));
+            \(source)
+            })();
+            """
             controller.addUserScript(WKUserScript(source: code, injectionTime: .atDocumentStart,
                                                   forMainFrameOnly: true, in: .page))
         }
@@ -141,7 +220,9 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
             if !value.popups { closeLogin() }
         } else if !value.telegram || !value.telegramWindow { closeLogin() }
         if !value.downloads { endRecording() }
-        web.pageZoom = CGFloat(value.zoom) / 100
+        web.pageZoom = CGFloat(effectiveZoom) / 100
+        web.allowsBackForwardNavigationGestures = value.swipeNavigation
+        if save { stateChanged?() }
         web.isInspectable = value.remoteInspector
         web.configuration.preferences.javaScriptCanOpenWindowsAutomatically = value.automaticWindows
         if previous.modules != value.modules || previous.navigation != value.navigation {
@@ -181,6 +262,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
     }
 
     private func applyModules() {
+        guard rendering == .standard else { return }
         guard web.url != nil, let source = Self.tool("Modules") else { return }
         let code = source + "\n globalThis.__lensModules(keys); return true;"
         web.callAsyncJavaScript(code, arguments: ["keys": preferences.modules.sorted()], in: nil, in: world) { _ in }
@@ -267,6 +349,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
             if let previewURL, preferences.navigation != .inside, !Documents.sameOrigin(previewURL, url) {
                 throw LensError("Откройте другой сайт в обычной вкладке.")
             }
+            pendingPage = url
             location = url.absoluteString
             live = true
             if configuring { waitingForRules = url }
@@ -427,14 +510,14 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
         let currentID = documentID
         loadReport { [self] in
             let json = try await snapshot(section, currentID: currentID)
-            return Inspection(json: json, section: section, documentID: currentID)
+            return Inspection(json: json, section: section == "extended" ? "overview" : section, documentID: currentID)
         }
     }
 
     func snapshot(_ section: String, currentID: UUID, networkOnly: Bool = false) async throws -> String {
         guard currentID == documentID else { throw LensError("Открыт другой документ. Сделайте новый снимок.") }
         let includeCache = preferences.includeCache
-        let trace = !preferences.modules.isDisjoint(with: ["streams", "calls"])
+        let trace = rendering == .standard && !preferences.modules.isDisjoint(with: ["streams", "calls"])
         guard let url = Bundle.main.url(forResource: "Capture", withExtension: "js"),
               let page = web.url, Documents.webPage(page, allowHTTP: preferences.allowHTTP) else {
             throw LensError("Откройте разрешённую страницу и дождитесь её загрузки.")
@@ -448,7 +531,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
             if let text = data as? String, text.utf8.count <= 2_000_000 { traceJSON = text }
         }
         let result = try await web.callAsyncJavaScript(script, arguments: [
-            "includeCache":includeCache, "quickCode":section == "code" || section == "network",
+            "includeCache":includeCache, "frameAudit":section == "extended" || section == "network", "quickCode":section == "code" || section == "network",
             "trafficJSON":traceJSON, "traceEnabled":trace, "networkOnly":networkOnly
         ], in: nil, contentWorld: world)
         guard let json = result as? String, web.url == page, currentID == documentID else {
@@ -498,7 +581,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
             case .denied:
                 decisionHandler(.cancel, preferences)
                 recordLink("Telegram · остановлено правилами входа")
-                if main { message = "Проверьте «Настройки → Вход через Telegram» или нажмите ссылку на странице вручную." }
+                if main { message = "Проверьте «Настройки → Ссылки, вход и загрузки → Вход через Telegram» или нажмите ссылку на странице вручную." }
                 return
             case .normal: break
             }
@@ -522,7 +605,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
         }
         if main && outside && settings.navigation != .inside {
             recordLink("Переход за пределы PWA остановлен")
-            message = "Внешний переход остановлен. Выберите «Настройки → Переходы PWA → Все сайты»."
+            message = "Внешний переход остановлен. Выберите «Настройки → Ссылки, вход и загрузки → Переходы PWA → Все сайты»."
             decisionHandler(.cancel, preferences)
             return
         }
@@ -557,16 +640,43 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
         decisionHandler(.allow)
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        stopped = false
+        showRecovery = false
+        watchdog?.cancel()
+        if previewURL != nil {
+            watchdog = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                guard !Task.isCancelled, let self, self.web.isLoading else { return }
+                self.showRecovery = true
+            }
+        }
+    }
+
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         documentID = UUID()
+        lastKnownPage = webView.url
+        pendingPage = nil
+        webView.pageZoom = CGFloat(effectiveZoom) / 100
+        stateChanged?()
         baseline = nil
         departure = nil
         closeLogin()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        watchdog?.cancel()
+        showRecovery = false
         sync()
         applyModules()
+        if let target = scrollTarget, let page = webView.url, preferences.rememberPosition,
+           Documents.redacted(page) == target.address, target.offset > 0 {
+            let scroll = webView.scrollView
+            let maximum = max(0, scroll.contentSize.height - scroll.bounds.height)
+            scroll.setContentOffset(CGPoint(x: 0, y: min(maximum, CGFloat(target.offset))), animated: false)
+        }
+        scrollTarget = nil
+        stateChanged?()
         if trackingGame { scheduleCapture() }
     }
 
@@ -580,6 +690,8 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
     private func failed(_ error: Error) {
         let failure = error as NSError
         if failure.code != NSURLErrorCancelled && !(failure.domain == "WebKitErrorDomain" && failure.code == 102) {
+            watchdog?.cancel()
+            showRecovery = true
             message = error.localizedDescription
         }
         sync()
@@ -598,7 +710,11 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        message = "WebKit завершил загрузку вкладки. Её можно обновить."
+        watchdog?.cancel()
+        endRecording()
+        stopped = true
+        showRecovery = true
+        message = "WebKit остановил процесс страницы. Откройте диагностику запуска, чтобы перезагрузить её. Lens не очищал хранилище."
     }
 }
 

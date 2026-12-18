@@ -125,6 +125,21 @@ struct AppPreviewPanel: View {
                     } header: { Text(url.host ?? "Сайт") } footer: {
                         Text(tab.javaScript ? "Режим хранения выбран в настройках PWA. Проверяются standalone и доступные стили сайта. Нет общей сессии с Safari. В закреплённом адресе сохраняется путь без параметров." : "Для имитации режима приложения включите JavaScript в настройках.")
                     }
+                    Section("Сеанс") {
+                        LabeledContent("Эта вкладка", value:tab.storageLabel)
+                        if tab.previewURL != nil {
+                            LabeledContent("Режим", value:tab.rendering.title)
+                            Text(tab.rendering.detail).font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Picker("Режим PWA",selection:Binding(get:{tab.preferences.renderingMode},
+                                set:{ mode in tab.change { $0.renderingMode = mode } })) {
+                                ForEach(PWARendering.allCases,id:\.self) { Text($0.title).tag($0) }
+                            }
+                            Text(tab.preferences.renderingMode.detail).font(.footnote).foregroundStyle(.secondary)
+                            Text(tab.persistent ? tab.preferences.pwaSession.description : "PWA из приватной вкладки также будет приватной.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
                     Section("Что видит страница сейчас") {
                         if let status {
                             line("navigator.standalone", status.standalone)
