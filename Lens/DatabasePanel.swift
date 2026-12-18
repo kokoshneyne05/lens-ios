@@ -21,6 +21,7 @@ struct DatabasePanel: View {
 
     var body: some View {
         List {
+            NavigationLink { AssetsPanel(tab:tab) } label: { Label("Файлы игры · кэш и ZIP",systemImage:"folder.fill") }
             Section {
                 Picker("Папка игры",selection:$tab.selectedGame) {
                     Text("Новая папка").tag(nil as UUID?)

@@ -59,7 +59,7 @@ private struct Tabs: View {
 
 
 private enum Panel: String, Identifiable {
-    case settings, modules, standalone, share, downloads, storage, recovery, database
+    case settings, modules, standalone, share, downloads, storage, recovery, database, assets
     var id: String { rawValue }
 }
 
@@ -136,6 +136,8 @@ private struct BrowserScreen: View {
     private func panelContent(_ item: Panel) -> some View {
         switch item {
         case .downloads: DownloadsPanel(tab: tab)
+        case .assets:
+            NavigationStack { AssetsPanel(tab:tab,close:{panel=nil}) }
         case .database:
             NavigationStack {
                 DatabasePanel(tab:tab)
@@ -310,6 +312,7 @@ private struct BrowserScreen: View {
         Menu {
             Button { _ = workspace.add(privateMode: false) } label: { Label("Обычная вкладка",systemImage:"globe") }
             Button { _ = workspace.add(privateMode: true) } label: { Label("Приватная вкладка",systemImage:"eye.slash") }
+            Button { panel = .assets } label: { Label("Файлы игры",systemImage:"folder.fill") }
             Button { panel = .database } label: { Label("База игры", systemImage:"tray.full.fill") }
             Button { panel = .storage } label: { Label("Хранилище",systemImage:"externaldrive") }
             Button { panel = .settings } label: { Label("Настройки",systemImage:"slider.horizontal.3") }
@@ -462,6 +465,7 @@ private struct BrowserScreen: View {
                 VStack(spacing:0) {
                     row("Расширения","Blur · 10 переключателей · включено \(tab.preferences.modules.count)","puzzlepiece.extension"){ panel = .modules }
                     Divider().padding(.leading,50)
+                    row("Файлы игры", "Кэш, базы, объединение ZIP", "folder.fill") { panel = .assets }
                     row("База игры", "Снимки, исходники и журналы", "tray.full.fill") { panel = .database }
                     Divider().padding(.leading,50)
                     row("Загрузки", "Папки игр, источники и экспорт ZIP", "arrow.down.circle") { panel = .downloads }
@@ -552,6 +556,7 @@ private struct BrowserScreen: View {
             if tab.previewURL != nil {
                 Button { panel = .recovery } label: { Label("Игра не загружается?",systemImage:"stethoscope") }
             }
+            Button { panel = .assets } label: { Label("Файлы игры",systemImage:"folder.fill") }
             Button { panel = .database } label: { Label("База игры", systemImage:"tray.full.fill") }
             Button { panel = .storage } label: { Label("Хранилище сайта",systemImage:"internaldrive") }
             Button { panel = .downloads } label: { Label("Загрузки", systemImage: "arrow.down.circle") }
@@ -797,7 +802,7 @@ private struct Options: View {
                             UserDefaults.standard.removeObject(forKey:"Lens.inspector.v2")
                         }
                     }
-            } footer: { Text("Lens 3.1 · Сброс не очищает данные WebKit, загрузки и закреплённые сайты.") }
+            } footer: { Text("Lens 3.2 · Сброс не очищает данные WebKit, загрузки и закреплённые сайты.") }
         }
     }
 

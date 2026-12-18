@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       source:
-        description: "Источник Lens 3.1"
+        description: "Источник Lens 3.2"
         required: true
         default: auto
         type: choice
@@ -37,7 +37,7 @@ jobs:
           dir=""
           if [[ "$LENS_SOURCE" != zip ]]; then
             for candidate in . lens-ios-upgraded lens-ios; do
-              if [[ -s "$candidate/Lens.xcodeproj/project.pbxproj" && -s "$candidate/Lens/GameDatabase.swift" ]]; then
+              if [[ -s "$candidate/Lens.xcodeproj/project.pbxproj" && -s "$candidate/Lens/LocalAssets.swift" ]]; then
                 dir="$candidate"
                 break
               fi
@@ -48,11 +48,11 @@ jobs:
             dir="$(mktemp -d "$RUNNER_TEMP/lens.XXXXXX")"
             unzip -q Lens-source.zip -d "$dir"
           fi
-          if [[ -z "$dir" || ! -s "$dir/Lens.xcodeproj/project.pbxproj" || ! -s "$dir/Lens/GameDatabase.swift" ]]; then
-            echo "::error::Lens 3.1 project not found."
+          if [[ -z "$dir" || ! -s "$dir/Lens.xcodeproj/project.pbxproj" || ! -s "$dir/Lens/LocalAssets.swift" ]]; then
+            echo "::error::Lens 3.2 project not found."
             exit 1
           fi
-          grep -Eq '^MARKETING_VERSION = 3[.]1$' "$dir/Lens/App.xcconfig"
+          grep -Eq '^MARKETING_VERSION = 3[.]2$' "$dir/Lens/App.xcconfig"
           echo "PROJECT_DIR=$dir" >> "$GITHUB_ENV"
           grep 'MARKETING_VERSION' "$dir/Lens/App.xcconfig" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Verify storage, migration, downloads and ZIP
@@ -73,6 +73,9 @@ jobs:
           export LENS_TEST_ZIP="$RUNNER_TEMP/lens-fixture.zip"
           check_suite DatabaseTest Lens/Preferences.swift Lens/Session.swift Lens/GameFiles.swift Lens/GameDatabase.swift Lens/StreamingZip.swift
           unzip -tq "$LENS_TEST_ZIP"
+          export LENS_ASSETS_ZIP="$RUNNER_TEMP/lens-assets.zip"
+          check_suite LocalAssetsTest Lens/Preferences.swift Lens/Session.swift Lens/GameFiles.swift Lens/StreamingZip.swift Lens/LocalAssets.swift Lens/StoredArchive.swift
+          unzip -tq "$LENS_ASSETS_ZIP"
       - name: Build and verify IPA
         run: |
           cd "$PROJECT_DIR"

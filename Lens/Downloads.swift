@@ -316,6 +316,7 @@ struct DownloadsPanel: View {
         NavigationStack {
             List {
                 Section {
+                    NavigationLink { AssetsPanel(tab:tab) } label: { Label("Файлы игры · кэш и ZIP",systemImage:"folder.fill") }
                     NavigationLink { DatabasePanel(tab:tab) } label: {
                         Label("База игры",systemImage:"tray.full.fill")
                     }
@@ -323,7 +324,7 @@ struct DownloadsPanel: View {
                     if let freeSpace { LabeledContent("Доступно для записи",value:size(freeSpace)) }
                     if let selected { LabeledContent("Эта папка",value:size(selected.totalBytes)) }
                 } footer: {
-                    Text("Сумма размеров полученных файлов и снимков базы. Место на устройстве оценивает iOS. Хранилище сайтов WebKit учитывается отдельно.")
+                    Text("Сумма размеров полученных файлов, импортов и снимков базы. Место на устройстве оценивает iOS. Хранилище сайтов WebKit учитывается отдельно.")
                 }
                 Section {
                     TextField("Название игры", text: $name)

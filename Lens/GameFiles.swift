@@ -8,6 +8,7 @@ struct Game: Codable, Identifiable {
     var resources: [GameResource] = []
     var limited = false
     var snapshots: [SavedGamePage]?
+    var imports: [AssetBatch]?
 
 
     init(name: String, page: URL?) {
@@ -15,6 +16,16 @@ struct Game: Codable, Identifiable {
         self.name = GameFiles.safeName(name, fallback: "Игра")
         self.page = GameFiles.source(page)
     }
+}
+
+struct AssetBatch: Codable, Identifiable {
+    let id: UUID
+    let created: Date
+    let origin: String
+    let files: Int
+    let bytes: Int64
+    let skipped: Int
+    let duplicates: Int
 }
 
 struct GameFile: Codable, Identifiable {
@@ -104,7 +115,7 @@ enum GameFiles {
         while true {
             let item = n == 1 ? name : path.deletingPathExtension + " (\(n))" + ext
             let url = directory.appendingPathComponent(item)
-            if item.lowercased() != "manifest.json", item.lowercased() != "база", !reserved.contains(item.lowercased()),
+            if item.lowercased() != "manifest.json", item.lowercased() != "база", item.lowercased() != "ресурсы", !reserved.contains(item.lowercased()),
                !FileManager.default.fileExists(atPath: url.path) { return url }
             n += 1
         }
@@ -153,7 +164,11 @@ enum GameFiles {
 }
 
 extension Game {
-    var totalBytes: Int64 { files.reduce((snapshots ?? []).reduce(Int64(0)) { $0 + $1.bytes }) { $0 + max(0, $1.bytes) } }
+    var totalBytes: Int64 {
+        let pages = (snapshots ?? []).reduce(Int64(0)) { $0 + $1.bytes }
+        let assets = (imports ?? []).reduce(pages) { $0 + $1.bytes }
+        return files.reduce(assets) { $0 + max(0, $1.bytes) }
+    }
     // Folder upload may require both the coordinator's temporary archive and a share copy.
     var exportEstimate: Int64 { totalBytes * 2 + 1_048_576 }
 }

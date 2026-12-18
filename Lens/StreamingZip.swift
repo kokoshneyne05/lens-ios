@@ -15,7 +15,7 @@ enum StreamingZip {
         let modDate: UInt16
     }
 
-    static func archiveDirectory(_ directory: URL, to destination: URL) throws {
+    static func archiveDirectory(_ directory: URL, to destination: URL, checksums: [String:String] = [:], progress: (Int64) -> Void = { _ in }) throws {
         let fm = FileManager.default
         let base = directory.standardizedFileURL.resolvingSymlinksInPath()
         guard !fm.fileExists(atPath:destination.path),
@@ -37,6 +37,7 @@ enum StreamingZip {
         let basePath = base.path + "/"
         var entries: [CentralEntry] = []
         var offset: UInt64 = 0
+        var written: Int64 = 0
 
         for case let fileURL as URL in enumerator {
             try Task.checkCancellation()
@@ -104,10 +105,15 @@ enum StreamingZip {
                 }
                 try out.write(contentsOf:chunk)
                 offset += UInt64(chunk.count)
+                written += Int64(chunk.count)
+                progress(written)
                 guard offset - start <= fileSize else { throw LensError("Файл изменился при экспорте.") }
             }
             guard offset - start == fileSize else { throw LensError("Размер файла изменился.") }
             let crc = ~checksum
+            if let expected = checksums[relative], expected != String(format:"%08x",crc) {
+                throw LensError("Изменилось содержимое файла. Повторите импорт.")
+            }
             var stored = Data()
             stored.appendLE(crc)
             try out.seek(toOffset:localOffset+14)
@@ -126,6 +132,7 @@ enum StreamingZip {
         if let enumerationError { throw enumerationError }
         let centralStart = offset
         for entry in entries {
+            try Task.checkCancellation()
             let needsZip64Size = entry.size >= UInt64(UInt32.max)
             let needsZip64Offset = entry.localHeaderOffset >= UInt64(UInt32.max)
             let needsZip64 = needsZip64Size || needsZip64Offset
@@ -213,7 +220,7 @@ enum StreamingZip {
         finished = true
     }
 
-    private static let crcTable: [UInt32] = (0..<256).map { i -> UInt32 in
+    static let crcTable: [UInt32] = (0..<256).map { i -> UInt32 in
         var c = UInt32(i)
         for _ in 0..<8 {
             c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1)

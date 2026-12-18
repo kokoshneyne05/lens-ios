@@ -182,7 +182,7 @@ enum GameDatabase {
             }
         }
         let formats: [([UInt8],String)] = [
-            ([0,97,115,109],"WebAssembly"),([80,75,3,4],"ZIP"),([31,139],"Gzip"),
+            (Array("SQLite format 3".utf8),"SQLite"),([0,97,115,109],"WebAssembly"),([80,75,3,4],"ZIP"),([31,139],"Gzip"),
             ([127,69,76,70],"ELF"),([77,90],"MZ"),([207,250,237,254],"Mach-O"),
             (Array("UnityFS".utf8),"UnityFS"),([137,80,78,71],"PNG")
         ]
