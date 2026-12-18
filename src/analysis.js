@@ -8,7 +8,7 @@ import { bytesToHex } from '@noble/hashes/utils.js'
 const encoder = new TextEncoder()
 const txt = (s, n = 250) => (typeof s === 'string' ? s.slice(0, n) : '')
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : null)
-const list = (v, limit = 1500) => (Array.isArray(v) ? v.slice(0, limit) : [])
+const list = (v, limit = 24000) => (Array.isArray(v) ? v.slice(0, limit) : [])
 export function cleanURL(s, base) {
   try {
     const u = new URL(s, base || 'https://local.invalid/')
@@ -187,7 +187,7 @@ function markup(file, report) {
         } catch {}
       }
       const ref = attrs.src || (n.tagName === 'link' && attrs.href) || (n.tagName === 'object' && attrs.data)
-      if (ref && report.references.length < 1500) {
+      if (ref && report.references.length < 24000) {
         const url = cleanURL(ref, base)
         if (url)
           report.references.push({
@@ -215,21 +215,21 @@ function markup(file, report) {
 }
 function normalizeStore(s) {
   return {
-    databases: list(s?.databases, 20).map((d) => ({
+    databases: list(s?.databases, 50).map((d) => ({
       name: txt(d?.name),
       version: num(d?.version),
-      stores: list(d?.stores, 50).map((x) => txt(x)),
-      schema: list(d?.schema, 50).map((store) => ({
+      stores: list(d?.stores, 100).map((x) => txt(x)),
+      schema: list(d?.schema, 100).map((store) => ({
         name: txt(store?.name),
-        indices: list(store?.indices, 12).map((x) => txt(x)),
+        indices: list(store?.indices, 32).map((x) => txt(x)),
         count: num(store?.count),
         autoIncrement: store?.autoIncrement === true,
       })),
     })),
-    caches: list(s?.caches, 12).map((c) => ({
+    caches: list(s?.caches, 32).map((c) => ({
       name: txt(c?.name),
       total: num(c?.total),
-      urls: list(c?.urls, 60).map((x) => cleanURL(x)),
+      urls: list(c?.urls, 1000).map((x) => cleanURL(x)),
     })),
     workers: list(s?.workers, 30).map((w) => ({ scope: cleanURL(w?.scope), script: cleanURL(w?.script) })),
     notes: list(s?.notes, 20).map((x) => txt(x)),
@@ -288,7 +288,7 @@ export function analyze(input, markers = []) {
     packets: [],
     references: [],
     storage: null,
-    notes: [],
+    notes: input.assetNote ? [txt(input.assetNote)] : [],
     journal: [],
     fragments: [],
     userscripts: [],
@@ -317,6 +317,7 @@ export function analyze(input, markers = []) {
       type,
       url: data.url ? cleanURL(data.url) : '',
       role: txt(data.role) || 'file',
+      ...(num(data.cacheSlot) ? { cacheSlot: num(data.cacheSlot) } : {}),
       hash: bytesToHex(sha256(bytes)),
       size: bytes.length,
     }
@@ -332,10 +333,18 @@ export function analyze(input, markers = []) {
     return id
   }
   if (input.kind === 'snapshot') {
+    if (
+      input.resources?.length > 24000 ||
+      input.traffic?.length > 3000 ||
+      input.journal?.events?.length > 4000
+    )
+      report.notes.push(
+        'Часть записей не поместилась в отчёт. Пределы · 24 000 запросов, 3 000 вызовов и 4 000 событий.',
+      )
     report.title = cleanURL(input.url)
     add({ text: input.html, name: 'DOM.html', role: 'dom', url: input.url })
     report.storage = input.storage ? normalizeStore(input.storage) : null
-    report.journal = list(input.journal?.events, 400).map((e) => ({
+    report.journal = list(input.journal?.events, 4000).map((e) => ({
       kind: txt(e?.kind, 12),
       frame: num(e?.frame),
       disposition: ['report', 'enforce'].includes(e?.disposition) ? e.disposition : '',
@@ -346,7 +355,7 @@ export function analyze(input, markers = []) {
       length: num(e?.length),
     }))
     if (input.journal?.limited) report.notes.push('Журнал событий ограничен по объёму.')
-    for (const f of list(input.frames, 8)) {
+    for (const f of list(input.frames, 16)) {
       const row = {
         id: num(f?.id),
         parent: num(f?.parent),
@@ -369,8 +378,8 @@ export function analyze(input, markers = []) {
       }
       report.frames.push(row)
     }
-    report.entries = list(input.resources, 2700).map((r) => resource(r, 'WebKit', report.title))
-    report.calls = list(input.traffic, 500).map((r) => ({
+    report.entries = list(input.resources, 24000).map((r) => resource(r, 'WebKit', report.title))
+    report.calls = list(input.traffic, 3000).map((r) => ({
       ...resource(r, 'API', report.title),
       script: r?.script ? cleanURL(r.script) : '',
       method: txt(r?.method, 16),
@@ -379,7 +388,7 @@ export function analyze(input, markers = []) {
       outgoing: num(r?.outgoing),
       closeCode: num(r?.closeCode),
     }))
-    for (const f of list(input.cached, 15)) add(f)
+    for (const f of list(input.cached, 60)) add(f)
     report.notes.push(...list(input.notes, 10).map((x) => txt(x)))
   } else {
     for (const f of list(input.files, 80)) {
@@ -401,9 +410,10 @@ export function analyze(input, markers = []) {
         } catch {}
         if (!Array.isArray(log?.entries)) throw Error('Повреждён HAR. Ожидается массив log.entries.')
         report.kind = 'har'
-        if (log.entries.length > 1500) report.notes.push('Показаны первые 1 500 запросов HAR.')
+        const remainingHAR = Math.max(0, 24000 - report.entries.length)
+        if (log.entries.length > remainingHAR) report.notes.push('Показаны первые 24 000 запросов HAR.')
         const initial = Date.parse(log.entries[0]?.startedDateTime)
-        for (const e of log.entries.slice(0, 1500)) {
+        for (const e of log.entries.slice(0, remainingHAR)) {
           const content = e?.response?.content,
             mime = txt(content?.mimeType),
             url = e?.request?.url ? cleanURL(e.request.url) : ''

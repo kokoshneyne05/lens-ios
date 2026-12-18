@@ -1,3 +1,4 @@
+import { readAssets } from './assets.js'
 import { readSnapshot } from './snapshots.js'
 import { compare, searchFiles } from './compare.js'
 import { analyze, decode } from './analysis.js'
@@ -12,6 +13,7 @@ for (const [type, def] of Object.entries({ JS: js, HTML: html, CSS: css, JSON: j
 self.onmessage = async ({ data: d }) => {
   try {
     let result
+    if (d.cmd === 'assetszip') result = readAssets(d.text)
     if (d.cmd === 'lenszip') result = readSnapshot(d.files)
     if (d.cmd === 'diff') result = compare(d.before, d.after)
     if (d.cmd === 'find') result = searchFiles(d.files, d.query)

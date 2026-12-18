@@ -81,6 +81,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
     @Published var selectedGame: UUID?
     @Published var trackingGame = false
     var recordingID = UUID()
+    var acknowledgedFrames: [String:String] = [:]
     var captureTask: Task<Void, Never>?
     let sessionMode: PWASession
     @Published var message: String?
@@ -514,10 +515,10 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
         }
     }
 
-    func snapshot(_ section: String, currentID: UUID, networkOnly: Bool = false) async throws -> String {
+    func snapshot(_ section: String, currentID: UUID, networkOnly: Bool = false, cacheChoice: Bool? = nil) async throws -> String {
         guard currentID == documentID else { throw LensError("Открыт другой документ. Сделайте новый снимок.") }
-        let includeCache = preferences.includeCache
-        let trace = rendering == .standard && !preferences.modules.isDisjoint(with: ["streams", "calls"])
+        let includeCache = cacheChoice ?? preferences.includeCache
+        let trace = cacheChoice == nil && rendering == .standard && !preferences.modules.isDisjoint(with: ["streams", "calls"])
         guard let url = Bundle.main.url(forResource: "Capture", withExtension: "js"),
               let page = web.url, Documents.webPage(page, allowHTTP: preferences.allowHTTP) else {
             throw LensError("Откройте разрешённую страницу и дождитесь её загрузки.")
@@ -528,7 +529,7 @@ final class BrowserTab: NSObject, ObservableObject, Identifiable, WKNavigationDe
             // Treat the page world as untrusted. Never give it a native message handler.
             let data = try? await web.callAsyncJavaScript("return globalThis.__lensTraffic?.();",
                                                          arguments: [:], in: nil, contentWorld: .page)
-            if let text = data as? String, text.utf8.count <= 2_000_000 { traceJSON = text }
+            if let text = data as? String, text.utf8.count <= 9_000_000 { traceJSON = text }
         }
         let result = try await web.callAsyncJavaScript(script, arguments: [
             "includeCache":includeCache, "frameAudit":section == "extended" || section == "network", "quickCode":section == "code" || section == "network",

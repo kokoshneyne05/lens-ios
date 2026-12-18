@@ -1,8 +1,12 @@
 // Document-start observer in a private WKContentWorld. No access to the native bridge.
 ;(() => {
   try {
-    performance.setResourceTimingBufferSize(1500)
+    performance.setResourceTimingBufferSize(12000)
   } catch {}
+  let timingFull = false
+  performance.addEventListener?.('resourcetimingbufferfull', () => {
+    timingFull = true
+  })
   const events = []
   const types = new Set(['script', 'iframe', 'object', 'embed'])
   let omitted = 0,
@@ -17,7 +21,7 @@
     }
   }
   function record(kind, tag, url, line = 0, length = 0, disposition = '') {
-    if (events.length >= 400) {
+    if (events.length >= 4000) {
       omitted++
       return
     }
@@ -39,7 +43,7 @@
   }
   const watcher = new MutationObserver((batch) => {
     for (const change of batch) {
-      if (++examined > 30000 || events.length >= 400) {
+      if (++examined > 120000 || events.length >= 4000) {
         omitted++
         watcher.disconnect()
         return
@@ -53,7 +57,7 @@
         ['remove', change.removedNodes],
       ]) {
         for (const node of nodes) {
-          if (++examined > 30000 || events.length >= 400) {
+          if (++examined > 120000 || events.length >= 4000) {
             omitted++
             watcher.disconnect()
             return
@@ -62,7 +66,7 @@
           observeNode(node, kind)
           if (node.firstElementChild && !types.has(node.localName)) {
             for (const child of node.querySelectorAll('script,iframe,object,embed')) {
-              if (events.length >= 400) break
+              if (events.length >= 4000) break
               observeNode(child, kind)
             }
           }
@@ -134,6 +138,6 @@
     )
   }
   Object.defineProperty(globalThis, '__lensJournal', {
-    value: () => ({ events: events.slice(), limited: omitted > 0 }),
+    value: () => ({ events: events.slice(), limited: omitted > 0, timingFull }),
   })
 })()

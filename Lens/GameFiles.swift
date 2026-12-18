@@ -7,6 +7,8 @@ struct Game: Codable, Identifiable {
     var files: [GameFile] = []
     var resources: [GameResource] = []
     var limited = false
+    var snapshots: [SavedGamePage]?
+
 
     init(name: String, page: URL?) {
         self.id = UUID()
@@ -44,13 +46,24 @@ struct GameResource: Codable, Identifiable {
     let timestamp: Double
 }
 
+struct SavedGamePage: Codable, Identifiable {
+    let id: UUID
+    let created: Date
+    let page: String
+    let requests: Int
+    let sources: Int
+    let databases: Int
+    let bytes: Int64
+}
+
 struct GameBatch: Decodable {
+    var revisions: [String:String]? = nil
     let resources: [GameResource]
     let limited: Bool
 }
 
 enum GameFiles {
-    static let maximum = 5000
+    static let maximum = 50000
     static var root: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("LensGames", isDirectory: true)
@@ -91,7 +104,7 @@ enum GameFiles {
         while true {
             let item = n == 1 ? name : path.deletingPathExtension + " (\(n))" + ext
             let url = directory.appendingPathComponent(item)
-            if item.lowercased() != "manifest.json", !reserved.contains(item.lowercased()),
+            if item.lowercased() != "manifest.json", item.lowercased() != "база", !reserved.contains(item.lowercased()),
                !FileManager.default.fileExists(atPath: url.path) { return url }
             n += 1
         }
@@ -116,7 +129,7 @@ enum GameFiles {
         try folder.setResourceValues(props)
         #endif
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.outputFormatting = [.withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601
         try encoder.encode(game).write(to: directory.appendingPathComponent("manifest.json"), options: .atomic)
     }
@@ -140,7 +153,7 @@ enum GameFiles {
 }
 
 extension Game {
-    var totalBytes: Int64 { files.reduce(0) { $0 + max(0, $1.bytes) } }
+    var totalBytes: Int64 { files.reduce((snapshots ?? []).reduce(Int64(0)) { $0 + $1.bytes }) { $0 + max(0, $1.bytes) } }
     // Folder upload may require both the coordinator's temporary archive and a share copy.
     var exportEstimate: Int64 { totalBytes * 2 + 1_048_576 }
 }

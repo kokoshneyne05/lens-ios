@@ -222,10 +222,15 @@ enum TelegramLink: Equatable {
 
     static func classify(_ url: URL) -> Self? {
         guard url.user == nil, url.password == nil, let scheme = url.scheme?.lowercased() else { return nil }
-        let host = url.host?.lowercased()
-        if scheme == "tg", url.port == nil {
-            if host == "resolve" || (host == nil && url.path.lowercased() == "resolve") { return .app }
-            return nil
+        let parts = URLComponents(url:url,resolvingAgainstBaseURL:false)
+        let host = (parts?.host ?? url.host)?.lowercased()
+        if scheme == "tg" {
+            // Opaque tg:resolve does not consistently populate URL.path on Darwin.
+            guard let parts, parts.port == nil, parts.user == nil, parts.password == nil else { return nil }
+            let path = parts.percentEncodedPath.lowercased()
+            let bare = (host ?? "").isEmpty && path == "resolve"
+            let authority = host == "resolve" && (path.isEmpty || path == "/")
+            return bare || authority ? .app : nil
         }
         guard scheme == "https", (url.port ?? 443) == 443 else { return nil }
         switch host {

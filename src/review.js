@@ -85,7 +85,7 @@ function expr(n, depth = 0) {
 
 export function inspectJS(code, file, start, report) {
   if (!code.trim()) return
-  if (code.length > 650000 || report.scannedBlocks >= 100) {
+  if (code.length > 1500000 || report.scannedBlocks >= 100) {
     report.notes.push('Часть JavaScript проверена только текстовыми правилами из-за размера.')
     return
   }

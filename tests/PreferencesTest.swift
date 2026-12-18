@@ -29,6 +29,10 @@ struct PreferencesTest {
         precondition(route("tg://resolve?domain=ExampleBot", main: false) == .telegram)
         precondition(route("https://t.me/ExampleBot", main: false) == .normal)
         precondition(route("https://oauth.telegram.org/auth?bot_id=1") == .login)
+        for link in ["tg://resolve/path?domain=x","tg://resolve:123?domain=x","tg:resolveX?domain=x",
+                     "tg://test@resolve?domain=x","tg://resolve.evil.test/"] {
+            precondition(TelegramLink.classify(URL(string:link)!) == nil,link)
+        }
         for link in ["https://t.me.bad.test/path", "https://t.me:8080/a", "https://user@t.me/a",
                      "https://test.test/t.me", "https://oauth.telegram.org.evil.test/", "http://t.me/"] {
             precondition(TelegramLink.classify(URL(string: link)!) == nil, link)

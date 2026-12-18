@@ -20,18 +20,19 @@ if (typeof traceEnabled !== 'undefined' && traceEnabled) {
   try {
     const received = JSON.parse(trafficJSON)
     if (!Array.isArray(received.rows)) throw Error()
-    traffic = received.rows.slice(0, 500)
-    if (received.limited) notes.push('Лимит журнала API — 500 вызовов.')
+    traffic = received.rows.slice(0, 3000)
+    if (received.limited) notes.push('Лимит журнала API — 3 000 вызовов.')
     if (Array.isArray(received.unavailable) && received.unavailable.length)
       notes.push('Недоступны API: ' + received.unavailable.slice(0, 8).map(clip).join(', '))
   } catch {
     notes.push('Журнал API недоступен. Проверьте расширения и обновите страницу.')
   }
 }
-for (const e of [
+const rootEntries = [
   ...performance.getEntriesByType('navigation'),
   ...performance.getEntriesByType('resource'),
-].slice(0, 1500)) {
+]
+for (const e of rootEntries.slice(0, 12000)) {
   resources.push({
     url: safeURL(e.name),
     from: e.entryType === 'navigation' ? (document.referrer ? safeURL(document.referrer) : '') : from,
@@ -53,12 +54,13 @@ for (const e of [
     transfer: e.transferSize || null,
   })
 }
-if (resources.length === 1500) notes.push('Показаны первые 1 500 записей WebKit.')
+if (rootEntries.length > 12000 || journal?.timingFull)
+  notes.push('Буфер WebKit заполнен. Показаны первые 12 000 записей главной страницы или меньше.')
 // Explicit extended capture. Access only frames readable by the browser's normal same-origin checks.
 const extended = typeof frameAudit !== 'undefined' && frameAudit
 const frames = []
 let frameBudget = 1500000
-let frameRows = 1200
+let frameRows = 12000
 let frameLimit = false
 const timeBase = performance.timeOrigin
 function frameEvents(w, frame, url) {
@@ -66,7 +68,7 @@ function frameEvents(w, frame, url) {
     ? w.performance.timeOrigin - timeBase
     : 0
   const records = w.performance.getEntriesByType('resource')
-  const rows = records.slice(0, Math.min(500, frameRows))
+  const rows = records.slice(0, frameRows)
   frameRows -= rows.length
   frame.observed = records.length
   frame.entries = rows.length
@@ -99,10 +101,10 @@ function frameEvents(w, frame, url) {
         (e.kind === 'graphics' && e.tag !== 'webglcontextrestored'),
     )
     frame.errors = problems.length
-    if (log.limited) frame.limited = true
+    if (log.limited || log.timingFull) frame.limited = true
     if (journal) {
       for (const row of problems) {
-        if (journal.events.length >= 400) {
+        if (journal.events.length >= 4000) {
           journal.limited = true
           break
         }
@@ -113,12 +115,12 @@ function frameEvents(w, frame, url) {
 }
 
 function inspectFrames(doc, parent, depth) {
-  if (depth > 3) {
+  if (depth > 5) {
     if (doc.querySelector('iframe,frame')) frameLimit = true
     return
   }
   for (const node of doc.querySelectorAll('iframe,frame')) {
-    if (frames.length >= 8) {
+    if (frames.length >= 16) {
       frameLimit = true
       return
     }
@@ -211,7 +213,9 @@ const refreshOnly = typeof networkOnly !== 'undefined' && networkOnly
 const frameHTML = extended && !refreshOnly && !(typeof quickCode !== 'undefined' && quickCode)
 if (extended) {
   inspectFrames(document, 0, 1)
-  if (frameLimit) notes.push('Предел вложенных документов — 8 фреймов и 3 уровня.')
+  if (frames.some((f) => f.limited))
+    notes.push('Часть записей или HTML фреймов не поместилась. Проверьте «Состав снимка».')
+  if (frameLimit) notes.push('Предел вложенных документов — 16 фреймов и 5 уровней.')
 }
 if (refreshOnly) return JSON.stringify({ resources, traffic, journal, notes, frames })
 const raw = copyHTML(document, extended)
@@ -219,7 +223,10 @@ if (typeof onlyHTML !== 'undefined' && onlyHTML) return raw.length > 2500000 ? '
 const html = raw.slice(0, 2500000)
 if (raw.length > html.length) notes.push('DOM обрезан до 2,5 млн символов.')
 const cached = []
-let budget = 1500000
+let budget = 6000000
+let pathBudget = 6000
+let stopped = false
+let skipped = 0
 async function inspectDB(d) {
   const item = { name: clip(d.name), version: d.version, stores: [], schema: [] }
   storage.databases.push(item)
@@ -241,7 +248,7 @@ async function inspectDB(d) {
     request.onsuccess = () => {
       const db = request.result
       try {
-        const names = Array.from(db.objectStoreNames).slice(0, 50)
+        const names = Array.from(db.objectStoreNames).slice(0, 100)
         if (expired || !names.length) {
           finish()
           return
@@ -252,7 +259,7 @@ async function inspectDB(d) {
         tx.onabort = finish
         for (const name of names) {
           const objectStore = tx.objectStore(name)
-          const indices = Array.from(objectStore.indexNames).slice(0, 12).map(clip)
+          const indices = Array.from(objectStore.indexNames).slice(0, 32).map(clip)
           const meta = { name: clip(name), indices, count: null, autoIncrement: objectStore.autoIncrement }
           item.schema.push(meta)
           const count = objectStore.count()
@@ -272,21 +279,35 @@ async function inspectCache(name) {
   const cache = await caches.open(name)
   const keys = await cache.keys()
   const item = { name: clip(name), total: keys.length, urls: [] }
+  const visible = keys.slice(0, Math.min(1000, pathBudget))
+  pathBudget -= visible.length
+  if (keys.length > visible.length) storage.notes.push('Показана часть путей кэша «' + item.name + '».')
   storage.caches.push(item)
-  for (const key of keys.slice(0, 60)) {
-    const url = safeURL(key.url)
-    item.urls.push(url)
-    if (
-      !includeCache ||
-      budget <= 0 ||
-      cached.length >= 15 ||
-      new URL(key.url).origin !== location.origin ||
-      !/\.(?:m?js|css|html?)$/i.test(new URL(key.url).pathname)
+  for (const key of visible) item.urls.push(safeURL(key.url))
+  if (!includeCache) return
+  // Prefer code named by this page or its readable child resources.
+  const observed = new Set(resources.map((r) => r.url))
+  const candidates = visible
+    .filter(
+      (key) =>
+        new URL(key.url).origin === location.origin &&
+        /\.(?:m?js|css|html?)$/i.test(new URL(key.url).pathname),
     )
+    .map((key) => ({ key, priority: observed.has(safeURL(key.url)) ? 0 : 1 }))
+    .sort((a, b) => a.priority - b.priority)
+  for (const { key } of candidates) {
+    if (stopped) break
+    const url = safeURL(key.url)
+    if (budget <= 0 || cached.length >= 60) {
+      skipped++
       continue
+    }
     const response = await cache.match(key)
     if (
       !response?.ok ||
+      response.type === 'opaque' ||
+      response.type === 'opaqueredirect' ||
+      (response.url && new URL(response.url).origin !== location.origin) ||
       !response.body ||
       !/(?:javascript|text\/css|text\/html)/i.test(response.headers.get('content-type') || '')
     )
@@ -297,22 +318,28 @@ async function inspectCache(name) {
       size = 0,
       done = false
     try {
-      while (size <= Math.min(budget, 500000)) {
+      while (!stopped && size <= Math.min(budget, 1500000)) {
         const chunk = await reader.read()
         if (chunk.done) {
           done = true
           break
         }
         size += chunk.value.length
-        if (size <= Math.min(budget, 500000)) text += decoder.decode(chunk.value, { stream: true })
+        if (size <= Math.min(budget, 1500000)) text += decoder.decode(chunk.value, { stream: true })
       }
     } finally {
       if (!done) reader.cancel().catch(() => {})
     }
     if (done) {
       budget -= size
-      cached.push({ url, name: url.split('/').pop(), text: text + decoder.decode(), role: 'cache' })
-    } else storage.notes.push('Крупный объект кэша пропущен.')
+      cached.push({
+        ...(frameHTML ? { cacheSlot: storage.caches.length } : {}),
+        url,
+        name: url.split('/').pop(),
+        text: text + decoder.decode(),
+        role: 'cache',
+      })
+    } else skipped++
   }
 }
 async function guarded(label, work) {
@@ -328,10 +355,19 @@ const tasks =
     : [
         guarded('IndexedDB', async () => {
           const databases = await indexedDB.databases()
-          for (const d of databases.slice(0, 20)) await inspectDB(d)
+          if (databases.length > 50) storage.notes.push('Показаны первые 50 баз IndexedDB.')
+          for (const d of databases.slice(0, 50)) {
+            if (stopped) break
+            await inspectDB(d)
+          }
         }),
         guarded('Cache Storage', async () => {
-          for (const name of (await caches.keys()).slice(0, 12)) await inspectCache(name)
+          const names = await caches.keys()
+          if (names.length > 32) storage.notes.push('Показаны первые 32 кэша.')
+          for (const name of names.slice(0, 32)) {
+            if (stopped) break
+            await inspectCache(name)
+          }
         }),
         guarded('Service Worker', async () => {
           for (const reg of (await navigator.serviceWorker.getRegistrations()).slice(0, 30))
@@ -344,10 +380,13 @@ const tasks =
 if (
   await Promise.race([
     Promise.all(tasks).then(() => false),
-    new Promise((r) => setTimeout(() => r(true), 3000)),
+    new Promise((r) => setTimeout(() => r(true), 8000)),
   ])
 )
-  storage.notes.push('Лимит ожидания 3 с. Данные хранилищ могут быть неполными.')
+  storage.notes.push('Лимит ожидания 8 с. Данные хранилищ могут быть неполными.')
+stopped = true
+if (skipped) storage.notes.push('Из-за размера или числа файлов пропущено текстов кэша · ' + skipped)
+if (tasks.length && !includeCache) storage.notes.push('Чтение кода из Cache Storage выключено.')
 return JSON.stringify({
   kind: 'snapshot',
   extended: frameHTML,

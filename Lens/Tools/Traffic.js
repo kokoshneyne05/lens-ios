@@ -17,7 +17,7 @@ function path(value) {
   }
 }
 function begin(source, value, method = '') {
-  if (rows.length >= 500) {
+  if (rows.length >= 3000) {
     limited = true
     return
   }

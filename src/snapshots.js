@@ -6,9 +6,9 @@ import { bytesToHex } from '@noble/hashes/utils.js'
 export function readSnapshot(files) {
   const zip = files.filter((f) => f.role === 'lenszip')
   if (zip.length !== 1) throw Error('Выберите один ZIP снимка Lens.')
-  if (zip[0].text.length > 16000000) throw Error('ZIP больше 12 МБ.')
+  if (zip[0].text.length > 32000000) throw Error('ZIP больше 24 МБ.')
   const names = new Set()
-  let budget = 18000000
+  let budget = 48000000
   let parts
   try {
     parts = unzipSync(
@@ -18,7 +18,7 @@ export function readSnapshot(files) {
           if (
             names.size >= 81 ||
             names.has(f.name) ||
-            f.originalSize > 12000000 ||
+            f.originalSize > (f.name === 'report.json' ? 36000000 : 12000000) ||
             !/^(?:report\.json|sources\/\d{1,2}-[A-Za-z0-9._-]{0,90}\.txt)$/.test(f.name) ||
             (budget -= f.originalSize) < 0
           )
@@ -53,6 +53,7 @@ export function readSnapshot(files) {
     return {
       text,
       name: typeof file.name === 'string' ? file.name.slice(0, 200) : 'Source.txt',
+      cacheSlot: Number.isInteger(file.cacheSlot) ? file.cacheSlot : undefined,
       url: typeof file.url === 'string' ? file.url : '',
       role: ['frame', 'dom', 'cache', 'source', 'decoded', 'har'].includes(file.role) ? file.role : 'file',
     }
@@ -77,7 +78,7 @@ export function readSnapshot(files) {
         Array.isArray(side?.entries) &&
         resources.length &&
         side.entries.length >= resources.length &&
-        side.entries.length <= 2700 &&
+        side.entries.length <= 24000 &&
         resources.every((entry, index) =>
           ['url', 'from', 'frame', 'start', 'duration', 'source', 'bytes'].every(
             (key) => entry?.[key] === side.entries[index]?.[key],
@@ -97,14 +98,14 @@ export function readSnapshot(files) {
     else notes.push('Не связанный со снимком файл пропущен. Для изучения откройте его отдельно.')
   }
   const frames = Array.isArray(meta.frames)
-    ? meta.frames.slice(0, 8).map((frame) => {
+    ? meta.frames.slice(0, 16).map((frame) => {
         const ref = sources[frame?.file]
         return { ...frame, html: ref?.role === 'frame' ? ref.text : undefined }
       })
     : []
   const cached = sources.slice(1).filter((f) => f.role !== 'frame')
   if (
-    cached.length > 15 ||
+    cached.length > 60 ||
     frames.filter((f) => f.html).length !== sources.filter((f) => f.role === 'frame').length
   )
     throw Error('Некорректный состав снимка.')
@@ -119,7 +120,7 @@ export function readSnapshot(files) {
   }
   const paths = new Set(
     resources
-      .slice(0, 2700)
+      .slice(0, 24000)
       .filter((r) => r?.source === 'script' || /\.m?js$/i.test(r?.url))
       .map((r) => key(r.url))
       .filter(Boolean),
@@ -132,8 +133,8 @@ export function readSnapshot(files) {
       entries = JSON.parse(side.text)?.log?.entries
     } catch {}
     if (!Array.isArray(entries)) throw Error('Не удалось прочитать сопутствующий HAR.')
-    for (const row of entries.slice(0, 1500)) {
-      if (cached.length >= 15) break
+    for (const row of entries.slice(0, 24000)) {
+      if (cached.length >= 60) break
       const url = key(row?.request?.url)
       const content = row?.response?.content
       if (

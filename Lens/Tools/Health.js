@@ -1,6 +1,6 @@
 // On demand in the isolated world. No network, URLs, request bodies or identity data.
 const events = globalThis.__lensJournal?.().events ?? []
-const entries = performance.getEntriesByType('resource').slice(-1500)
+const entries = performance.getEntriesByType('resource').slice(-12000)
 const errors = events.filter(
   (e) =>
     ['error', 'load', 'policy', 'rejection', 'media'].includes(e.kind) ||

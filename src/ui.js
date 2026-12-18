@@ -1,3 +1,4 @@
+import { gameAsset, gameActivity, groupsByHost } from './game.js'
 import {
   Radar,
   CodeXml,
@@ -81,6 +82,7 @@ const modeNames = {
   cache: 'Кэш',
   dom: 'DOM',
   frame: 'Фрейм',
+  asset: 'Текст ZIP',
   map: 'Source Map',
   file: 'Файл',
   decoded: 'Декодер',
@@ -95,7 +97,7 @@ const modes = {
   json: 'JSON с отступами',
 }
 const workerURL = URL.createObjectURL(new Blob([__worker__], { type: 'text/javascript' }))
-function task(data, timeout = 9000) {
+function task(data, timeout = 20000) {
   return new Promise((ok, fail) => {
     const w = new Worker(workerURL)
     const timer = setTimeout(
@@ -130,6 +132,12 @@ let report,
   netMode = 'entries',
   netQuery = '',
   netLimit = 100,
+  netOrder = 'time',
+  selectedHost = '',
+  activity,
+  showHosts = false,
+  live = false,
+  cacheLimit = 100,
   grouped = false,
   selectedFlow = '',
   netFilter = 'all',
@@ -151,6 +159,11 @@ function show(title, contents) {
 }
 async function scan() {
   report = await task({ cmd: 'scan', input, markers })
+  activity = gameActivity(report)
+  selectedHost = ''
+  showHosts = false
+  netOrder = 'time'
+  cacheLimit = 100
   selectFile(0)
   netMode = report.entries.length
     ? 'entries'
@@ -204,6 +217,9 @@ window.begin = async (payload, section = 'overview', saved) => {
     decoder = { mode: 'base64', value: '', result: '' }
     values = []
     input = JSON.parse(payload)
+    live = false
+    if (input.files?.[0]?.role === 'assetszip')
+      input = await task({ cmd: 'assetszip', text: input.files[0].text })
     if (input.files?.some((f) => f.role === 'lenszip'))
       input = await task({ cmd: 'lenszip', files: input.files })
     isDemo = input.kind === 'demo'
@@ -227,8 +243,11 @@ window.updateNetwork = async (payload) => {
   if (input.extended) {
     // Refuse to associate a different frame tree with the HTML held by this snapshot.
     const tree = (list) => JSON.stringify((list || []).map(({ id, parent, url }) => [id, parent, url]))
-    if (tree(input.frames) !== tree(frames))
+    if (tree(input.frames) !== tree(frames)) {
+      live = false
+      if (page === 'network') render()
       return toast('Сменились фреймы. Сделайте новый снимок с фреймами.')
+    }
     notes.push('Сеть обновлена отдельно. HTML сохранён на момент снимка.')
   }
   const next = {
@@ -247,14 +266,15 @@ window.updateNetwork = async (payload) => {
   const result = await task({ cmd: 'scan', input: next, markers })
   input = next
   report = result
+  activity = gameActivity(report)
   if (page === 'network') render()
-  toast('Сеть обновлена')
+  if (!live) toast('Сеть обновлена')
 }
 window.appendFile = async (payload) => {
   const data = JSON.parse(payload)
   const target = input.kind === 'snapshot' ? input.cached : input.files
   const amount = target.reduce((s, f) => s + f.text.length, 0) + data.text.length + (input.html?.length || 0)
-  if (amount > 12000000 || target.length >= (input.kind === 'snapshot' ? 15 : 80))
+  if (amount > 12000000 || target.length >= (input.kind === 'snapshot' ? 60 : 80))
     throw Error('Достигнут лимит объёма. Откройте ресурс отдельно.')
   const old = report.files.length
   target.push(data)
@@ -281,7 +301,22 @@ function selectFile(i, l = 1, column = 1) {
   hit = 0
   codeMode = 'text'
 }
+setInterval(() => {
+  if (
+    !live ||
+    document.hidden ||
+    !bridge ||
+    page !== 'network' ||
+    modal.open ||
+    document.activeElement?.tagName === 'INPUT' ||
+    input?.archived ||
+    isDemo
+  )
+    return
+  bridge.postMessage({ action: 'refreshNetwork' })
+}, 5000)
 function go(name) {
+  if (name !== 'network') live = false
   if (modal.open) modal.close()
   page = name
   $('nav').innerHTML = pages
@@ -309,6 +344,48 @@ const radar = `<svg class="radar" viewBox="0 0 160 160" aria-hidden="true">
 <path d="M5 80H155M80 5V155M28 28L132 132M132 28L28 132" stroke-dasharray="2,4"/></g>
 <path d="M80 80L64 14A68 68 0 0 1 144 57Z" fill="url(#wave)"/><path d="M80 80L144 57" fill="none" stroke="currentColor"/>
 <g fill="currentColor"><circle cx="80" cy="80" r="3"/><circle cx="110" cy="47" r="4"/><circle cx="54" cy="104" r="3"/><circle cx="45" cy="54" r="2"/></g></svg>`
+function gamePanel() {
+  const g = activity
+  if (!g.rows.size && !g.frames.size) return ''
+  return (
+    '<h2>Загрузка игры</h2><section><article><b>Запросы · ' +
+    g.rows.size +
+    '　Передано · ' +
+    size(g.transferred) +
+    '</b>' +
+    hint(
+      'Сценарии · ' +
+        g.scripts +
+        '　WASM, пакеты и архивы · ' +
+        g.assets +
+        '　HTTP 400+ · ' +
+        g.errors +
+        '　Статус неизвестен · ' +
+        g.missing,
+    ) +
+    hint(
+      g.child
+        ? 'Из фреймов игры · ' + g.child + '. Учитываются пути /games/ и доступные дочерние документы.'
+        : 'Внутренних запросов фрейма не видно. Запись самого iframe не подтверждает запуск игры.',
+    ) +
+    btn('gameNet', 'Смотреть загрузки игры', 'wide primary') +
+    '</article></section>'
+  )
+}
+function pager(count) {
+  if (count <= 100) return ''
+  const start = Math.max(0, netLimit - 100)
+  return (
+    '<div class="tabs netdisplay">' +
+    (start ? btn('netPage:100', 'Первая') + btn('netPage:' + start, '← Назад') : '') +
+    (count > netLimit
+      ? btn('netPage:' + (netLimit + 100), 'Далее →') +
+        btn('netPage:' + Math.ceil(count / 100) * 100, 'Последняя')
+      : '') +
+    '</div>' +
+    hint(start + 1 + '–' + Math.min(count, netLimit) + ' из ' + count)
+  )
+}
 function overview() {
   const stats = rank.map((name, i) => report.findings.filter((f) => f.level === i).length)
   const entries = report.entries.length
@@ -340,6 +417,7 @@ function overview() {
     ${input.kind === 'snapshot' && report.coverage.missing.length ? hint('Нет текста для ' + report.coverage.missing.length + ' из ' + report.coverage.scriptPaths + ' путей JS. Откройте «Состав снимка».') : ''}
     ${report.notes.map(hint).join('')}
     ${!bridge ? btn('import', icon(FolderTree) + ' Открыть локальные файлы', 'wide') + hint('Файлы анализируются на устройстве. Страница не отправляет их на сервер.') : ''}
+    ${gamePanel()}
     ${toolPanels()}
     <h2>Наблюдения</h2>
     <div class="filters">${['Все', ...rank].map((s, i) => btn('filter:' + (i - 1), s + (i ? ' ' + stats[i - 1] : ''), filter === i - 1 ? 'active' : '')).join('')}</div>
@@ -563,9 +641,17 @@ function fragmentsPanel() {
 }
 function journalRows() {
   const q = netQuery.toLowerCase()
+  const rows = report.journal.filter((e) =>
+    [e.url, e.tag, eventNames[e.kind], e.kind, e.frame ? 'фрейм ' + e.frame : '']
+      .join(' ')
+      .toLowerCase()
+      .includes(q),
+  )
+  netLimit = Math.min(netLimit, Math.max(100, Math.ceil(rows.length / 100) * 100))
   return (
-    report.journal
-      .filter((e) => [e.url, e.tag, eventNames[e.kind], e.kind].join(' ').toLowerCase().includes(q))
+    pager(rows.length) +
+    (rows
+      .slice(netLimit - 100, netLimit)
       .map(
         (e) =>
           '<article><div class="between"><b class="' +
@@ -591,7 +677,7 @@ function journalRows() {
           (e.url ? mono(e.url) : '') +
           '</article>',
       )
-      .join('') || empty('Событий нет.')
+      .join('') || empty('Событий нет.'))
   )
 }
 function netTabs() {
@@ -675,8 +761,8 @@ function chooseFiles() {
     try {
       const selected = [...input.files]
       if (!selected.length) return
-      if (selected.length > 30 || selected.reduce((sum, f) => sum + f.size, 0) > 12000000)
-        throw Error('До 30 файлов и 12 МБ суммарно.')
+      if (selected.length > 30 || selected.reduce((sum, f) => sum + f.size, 0) > 24000000)
+        throw Error('До 30 файлов и 24 МБ суммарно.')
       const files = []
       for (const f of selected) {
         const buffer = await f.arrayBuffer()
@@ -737,7 +823,12 @@ function route(r) {
 const flowKey = (r) => JSON.stringify([...route(r), protocol(r)])
 const netFilters = {
   all: ['Все', () => true],
+  game: ['Игра', (r) => activity.rows.has(r)],
   children: ['Фреймы', (r) => !!r.frame],
+  programs: ['JS и WASM', (r) => ['JS', 'WASM'].includes(gameAsset(r))],
+  assets: ['Пакеты игр', (r) => ['WASM', 'Данные игры', 'Архив'].includes(gameAsset(r))],
+  large: ['≥ 1 МБ', (r) => Math.max(r.bytes || 0, r.transfer || 0) >= 1048576],
+  unknown: ['Нет статуса', (r) => !r.status],
   other: ['Другой источник', (r) => r.cross === true],
   clear: ['HTTP / WS', (r) => ['http', 'ws'].includes(r.scheme)],
   bad: ['Ошибки', (r) => r.status >= 400 || ['error', 'failed', 'rejected'].includes(r.state)],
@@ -747,10 +838,15 @@ const netFilters = {
   streams: ['Потоки', (r) => ['WebSocket', 'EventSource', 'WebTransport'].includes(r.source)],
 }
 function network() {
+  const update =
+    bridge && !isDemo && !input.archived && report.kind === 'snapshot'
+      ? btn('live', live ? 'Остановить обновление' : 'Обновлять каждые 5 с', live ? 'wide active' : 'wide')
+      : ''
+
   if (netMode === 'journal')
     return `${netTabs()}
   <div class="find">${icon(Search, 16)}<input id="netq" placeholder="Элемент, путь или событие" value="${esc(netQuery)}" autocapitalize="off"></div>
-  ${hint('Время от начала загрузки. До 400 событий страницы и ошибок доступных фреймов. Наличие элемента не доказывает запуск кода.')}
+  ${hint('Время от начала загрузки. До 4 000 событий страницы и ошибок доступных фреймов. Наличие элемента не доказывает запуск кода.')}
   <section id="netlist">${journalRows()}</section>${btn('savejournal', icon(Download) + ' Выгрузить журнал', 'wide')}`
   const info = {
     entries:
@@ -763,15 +859,30 @@ function network() {
   }
   const filters =
     netMode === 'entries'
-      ? ['all', 'children', 'other', 'clear', 'bad', 'sw', 'cache', 'slow']
+      ? [
+          'all',
+          ...(activity.rows.size ? ['game'] : []),
+          'children',
+          'programs',
+          'assets',
+          'large',
+          'unknown',
+          'other',
+          'clear',
+          'bad',
+          'sw',
+          'cache',
+          'slow',
+        ]
       : netMode === 'calls'
         ? ['all', 'streams', 'other', 'clear', 'bad']
         : []
-  return `${netTabs()}
+  return `${netTabs()}${update}
     <div class="find">${icon(Search, 16)}<input id="netq" aria-label="Поиск по сети" placeholder="Адрес, порт, протокол или статус" value="${esc(netQuery)}" autocapitalize="off" spellcheck="false">
     <button type="button" aria-label="Очистить" data-a="clearQuery" ${netQuery ? '' : 'hidden'}>${icon(X, 16)}</button></div>
     <div class="filters netfilters">${filters.map((k) => btn('netfilter:' + k, netFilters[k][0], netFilter === k ? 'active' : '')).join('')}</div>
     ${netMode === 'references' ? '' : `<div class="tabs netdisplay">${btn('group:0', 'Список', !grouped ? 'active' : '')}${btn('group:1', 'Направления', grouped ? 'active' : '')}</div>`}
+    ${netMode === 'entries' ? '<div class="filters netfilters">' + btn('servers', 'Серверы', showHosts ? 'active' : '') + btn('order:time', 'По времени', !showHosts && netOrder === 'time' ? 'active' : '') + btn('order:new', 'Новое', !showHosts && netOrder === 'new' ? 'active' : '') + btn('order:bytes', 'Крупные', !showHosts && netOrder === 'bytes' ? 'active' : '') + '</div>' : ''}
     <div id="netlist">${netRows()}</div>
     ${hint(info[netMode])}
     ${report.notes
@@ -787,10 +898,12 @@ function matching() {
     .filter(
       ({ r }) =>
         netFilters[netFilter][1](r) &&
+        (!selectedHost || (r.host || '(без хоста)') === selectedHost) &&
         (!selectedFlow || flowKey(r) === selectedFlow) &&
         (!q ||
           [
             r.url,
+            gameAsset(r),
             r.type,
             r.status,
             r.source,
@@ -814,6 +927,40 @@ function matching() {
 }
 function netRows() {
   const rows = matching()
+  if (showHosts && netMode === 'entries') {
+    const hosts = groupsByHost(rows)
+    netLimit = Math.min(netLimit, Math.max(100, Math.ceil(hosts.length / 100) * 100))
+    return (
+      hint('Хостов · ' + hosts.length + '. Сумма учитывает известные размеры передачи.') +
+      '<section>' +
+      hosts
+        .slice(netLimit - 100, netLimit)
+        .map((g) =>
+          btn(
+            'server:' + g.first,
+            '<span class="shrink"><b>' +
+              esc(g.host) +
+              '</b><small>' +
+              g.count +
+              ' запросов · ' +
+              size(g.bytes) +
+              ' · HTTP 400+ · ' +
+              g.errors +
+              '</small></span>' +
+              icon(ChevronRight),
+            'row net',
+          ),
+        )
+        .join('') +
+      '</section>' +
+      pager(hosts.length)
+    )
+  }
+  if (netMode === 'entries') {
+    if (netOrder === 'bytes')
+      rows.sort((a, b) => (b.r.bytes ?? b.r.transfer ?? -1) - (a.r.bytes ?? a.r.transfer ?? -1))
+    else rows.sort((a, b) => (netOrder === 'new' ? -1 : 1) * ((a.r.start ?? 0) - (b.r.start ?? 0)))
+  }
   const total = rows.reduce((n, { r }) => Math.max(n, (r.start || 0) + (r.duration || 0)), 1)
   const amount = (r) => (netMode === 'packets' ? r.bytes : r.transfer)
   const sum = rows.reduce((n, { r }) => (amount(r) == null ? n : (n ?? 0) + amount(r)), null)
@@ -829,6 +976,7 @@ function netRows() {
     }
     list = [...groups.values()].sort((a, b) => b.count - a.count)
   }
+  netLimit = Math.min(netLimit, Math.max(100, Math.ceil(list.length / 100) * 100))
   const stat =
     '<div class="between netcount"><small>Записей · ' +
     rows.length +
@@ -837,11 +985,12 @@ function netRows() {
     (sum == null ? '' : 'Известно · ' + size(sum)) +
     '</small></div>'
   return (
+    (selectedHost ? btn('servers', icon(ChevronLeft) + ' ' + esc(selectedHost), 'wide') : '') +
     (selectedFlow ? btn('group:1', icon(ChevronLeft) + ' Все направления', 'wide') : '') +
     stat +
     '<section>' +
     (list
-      .slice(0, netLimit)
+      .slice(netLimit - 100, netLimit)
       .map(({ r, i, count, bytes }) => {
         const [from, to] = route(r)
         if (grouped)
@@ -869,7 +1018,13 @@ function netRows() {
                 r.outgoing == null ? '' : '↑ ' + r.outgoing,
                 r.incoming == null ? '' : '↓ ' + r.incoming,
               ]
-            : [r.source || r.type, r.bytes == null ? '' : size(r.bytes), delivery(r)]
+            : [
+                r.frame ? 'Фрейм ' + r.frame : '',
+                gameAsset(r),
+                r.source,
+                r.bytes == null ? '' : size(r.bytes),
+                delivery(r),
+              ]
         const status = r.status || stateNames.get(r.state) || '—'
         return btn(
           'resource:' + i,
@@ -885,11 +1040,24 @@ function netRows() {
       })
       .join('') || empty('Нет доступных записей.')) +
     '</section>' +
-    (list.length > netLimit ? btn('moreNet', 'Показать ещё', 'wide') : '')
+    pager(list.length)
   )
 }
 function store() {
   const s = report.storage
+  let left = cacheLimit
+  function cacheRows(c, slot) {
+    const visible = c.urls.slice(0, Math.max(0, left))
+    left -= c.urls.length
+    return visible
+      .map((url) => {
+        const i = report.files.findIndex(
+          (f) => f.url === url && f.role === 'cache' && (!f.cacheSlot || f.cacheSlot === slot),
+        )
+        return i < 0 ? '<p>' + mono(url) + '</p>' : btn('file:' + i, mono(url) + icon(CodeXml, 16), 'wide')
+      })
+      .join('')
+  }
   const files = report.files
     .map((f, i) =>
       f.type === 'JSON'
@@ -909,16 +1077,18 @@ function store() {
     <h2>Cache Storage</h2><section>${
       s?.caches
         .map(
-          (c) => `<article><b>${esc(c.name)} · ${c.total ?? '?'}</b>
-    ${c.urls
-      .map((url) => {
-        const i = report.files.findIndex((f) => f.url === url && f.role === 'cache')
-        return i < 0 ? `<p>${mono(url)}</p>` : btn('file:' + i, mono(url) + icon(CodeXml, 16), 'wide')
-      })
-      .join('')}</article>`,
+          (c, i) =>
+            '<article><b>' +
+            esc(c.name) +
+            ' · ' +
+            (c.total ?? '?') +
+            '</b>' +
+            cacheRows(c, i + 1) +
+            '</article>',
         )
         .join('') || empty('Нет сведений о кэшах.')
     }</section>
+    ${left < 0 ? btn('moreCache', 'Ещё пути кэша', 'wide') : ''}
     <h2>Service Worker</h2><section>${s?.workers.map((w) => `<article>${mono(w.script)}<p>Область · ${esc(w.scope)}</p></article>`).join('') || empty('Нет сведений о регистрациях.')}</section>
     ${s ? s.notes.map(hint).join('') : hint('Для просмотра хранилищ сделайте снимок вкладки.')}`
 }
@@ -1035,7 +1205,7 @@ function save(ext, body) {
   modal.close()
 }
 function saveZIP() {
-  const content = { 'report.json': strToU8(JSON.stringify(summary(report), null, 2)) }
+  const content = { 'report.json': strToU8(JSON.stringify(summary(report))) }
   report.files.forEach((f, i) => {
     content['sources/' + (i + 1) + '-' + f.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 90) + '.txt'] =
       strToU8(f.text)
@@ -1118,8 +1288,23 @@ function showResource(i) {
     content += hint('Для навигации «Откуда» — адрес из document.referrer, если он доступен.')
   if (r.worker) content += hint('Участвовал Service Worker. Он мог обратиться к сети или кэшу.')
   if (r.file != null) content += btn('file:' + r.file, 'Код ответа', 'wide primary')
+  if (r.url && r.file == null) {
+    const matches = report.files
+      .map((file, i) => ({ file, i }))
+      .filter((x) => x.file.url === r.url && ['cache', 'har', 'frame', 'source', 'dom'].includes(x.file.role))
+    for (const { file, i } of matches)
+      content += btn(
+        'file:' + i,
+        'Открыть · ' + esc(modeNames[file.role] || 'Текст') + ' · ' + esc(file.name),
+        'wide',
+      )
+    if (matches.length)
+      content += hint('Совпал путь без параметров. Версия сохранённого текста может отличаться.')
+    else if (['WASM', 'JS', 'Данные игры', 'Архив'].includes(gameAsset(r)))
+      content += hint('Есть данные о загрузке. Содержимого в снимке нет.')
+  }
   if (r.url) content += btn('copyurl:' + i, icon(Copy) + ' Копировать путь', 'wide')
-  if (bridge && !isDemo && /^https:\/\//.test(r.url) && r.kind !== 'API')
+  if (bridge && !isDemo && !input.archived && /^https:\/\//.test(r.url) && r.kind !== 'API')
     content += btn('request:' + i, icon(Radio) + ' Получить текст отдельным GET', 'wide')
   show(r.kind === 'API' ? 'Вызов API' : 'Ресурс', content)
 }
@@ -1273,6 +1458,9 @@ async function action(key, button) {
       toDecoder(report.fragments[i].text)
       break
     case 'journal':
+      selectedHost = ''
+      netLimit = 100
+      showHosts = false
       netMode = 'journal'
       netQuery = ''
       go('network')
@@ -1306,7 +1494,7 @@ async function action(key, button) {
       )
       break
     case 'report':
-      save('json', JSON.stringify(summary(report), null, 2))
+      save('json', JSON.stringify(summary(report)))
       break
     case 'zip':
       saveZIP()
@@ -1348,6 +1536,14 @@ async function action(key, button) {
       modal.close()
       bridge.postMessage({ action: 'request', url: report[netMode][i].url })
       break
+    case 'live':
+      live = !live
+      if (live) {
+        netOrder = 'new'
+        netLimit = 100
+      }
+      render()
+      break
     case 'refreshNetwork':
       bridge.postMessage({ action: 'refreshNetwork' })
       break
@@ -1359,6 +1555,7 @@ async function action(key, button) {
     case 'netfilter':
     case 'clearQuery':
       if (a === 'group') {
+        showHosts = false
         grouped = i === 1
         selectedFlow = ''
       }
@@ -1382,13 +1579,40 @@ async function action(key, button) {
       netQuery = selectedFlow = ''
       grouped = false
       netFilter = 'all'
+      selectedHost = ''
+      showHosts = false
       netMode = a
       netLimit = 100
       render()
       break
-    case 'moreNet':
-      netLimit += 100
-      $('#netlist').innerHTML = netRows()
+    case 'netPage':
+      netLimit = i
+      $('#netlist').innerHTML = netMode === 'journal' ? journalRows() : netRows()
+      $('#netlist').scrollIntoView()
+      break
+    case 'servers':
+    case 'server':
+    case 'order':
+      showHosts = a === 'servers' ? !showHosts || !!selectedHost : false
+      if (a === 'server') selectedHost = report.entries[i].host || '(без хоста)'
+      if (a === 'servers') selectedHost = ''
+      selectedFlow = ''
+      grouped = false
+      if (a === 'order') netOrder = k
+      netLimit = 100
+      render()
+      break
+    case 'gameNet':
+      netMode = 'entries'
+      netFilter = 'game'
+      netQuery = selectedFlow = selectedHost = ''
+      grouped = showHosts = false
+      netLimit = 100
+      go('network')
+      break
+    case 'moreCache':
+      cacheLimit += 100
+      render()
       break
     case 'hash':
       show(

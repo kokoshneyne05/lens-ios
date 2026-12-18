@@ -95,7 +95,7 @@ enum Documents {
 
     static func localFiles(_ urls: [URL]) throws -> [Source] {
         guard !urls.isEmpty, urls.count <= 30 else { throw LensError("Выберите от 1 до 30 файлов.") }
-        var remaining = 12_000_000
+        var remaining = 24_000_000
         return try urls.map { url in
             #if os(iOS)
             let permitted = url.startAccessingSecurityScopedResource()
@@ -105,7 +105,7 @@ enum Documents {
             defer { try? handle.close() }
             let data = try handle.read(upToCount: remaining + 1) ?? Data()
             remaining -= data.count
-            guard remaining >= 0 else { throw LensError("Суммарный лимит файлов — 12 МБ.") }
+            guard remaining >= 0 else { throw LensError("Суммарный лимит файлов — 24 МБ.") }
             if url.pathExtension.lowercased() == "zip" {
                 return Source(name: url.lastPathComponent, text:data.base64EncodedString(), role:"lenszip")
             }
@@ -120,7 +120,7 @@ enum Documents {
     }
 
     static func output(_ data: Data, extension ext: String) throws -> URL {
-        guard ["zip", "txt", "json"].contains(ext), data.count <= 20_000_000 else {
+        guard ["zip", "txt", "json"].contains(ext), data.count <= 48_000_000 else {
             throw LensError("Недопустимый формат или размер экспорта.")
         }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

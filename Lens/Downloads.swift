@@ -211,6 +211,7 @@ extension BrowserTab {
         captureTask?.cancel()
         captureTask = nil
         recordingID = UUID()
+        acknowledgedFrames.removeAll()
     }
 
     func scheduleCapture() {
@@ -232,15 +233,23 @@ extension BrowserTab {
         let token = recordingID, doc = documentID
         do {
             let value = try await web.callAsyncJavaScript(script, arguments: [
-                "session":token.uuidString, "documentKey":doc.uuidString, "begin":begin
+                "session":token.uuidString, "documentKey":doc.uuidString, "begin":begin,
+                "acknowledged": trackingGame ? acknowledgedFrames : [:]
             ], in: nil, contentWorld: world)
             guard !begin, !Task.isCancelled, token == recordingID, doc == documentID,
                   self.selectedGame == selectedGame, let text = value as? String, var game = library.game(selectedGame)
             else { return }
-            let batch = try JSONDecoder().decode(GameBatch.self, from: Data(text.utf8))
+            let batch = try await Task.detached(priority:.utility) {
+                try JSONDecoder().decode(GameBatch.self, from: Data(text.utf8))
+            }.value
+            guard !Task.isCancelled, token == recordingID, doc == documentID,
+                  self.selectedGame == selectedGame, let latest = library.game(selectedGame) else { return }
+            game = latest
+            if batch.resources.isEmpty && !batch.limited { return }
             let count = game.resources.count, limited = game.limited
             GameFiles.merge(batch, into: &game)
             if count != game.resources.count || limited != game.limited { try library.store(game) }
+            if trackingGame { acknowledgedFrames = batch.revisions ?? [:] }
         } catch {
             if !Task.isCancelled && doc == documentID { library.notice = "Сейчас журнал страницы недоступен." }
         }
@@ -248,21 +257,15 @@ extension BrowserTab {
 }
 
 private enum GameArchive {
-    // Foundation coordinates a directory for upload as a local ZIP. No network request.
+    // Build locally with bounded file reads and no second archive copy.
     static func make(_ game: Game) throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let result = folder.appendingPathComponent(game.name + ".zip")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var problem: NSError?
-        var copyError: Error?
-        NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: GameFiles.directory(game), options: .forUploading,
-                                       error: &problem) { temp in
-            do { try FileManager.default.copyItem(at: temp, to: result) }
-            catch { copyError = error }
-        }
-        if let failure = problem ?? (copyError as NSError?) {
-            try? FileManager.default.removeItem(at: folder)
-            throw failure
+        do { try StreamingZip.archiveDirectory(GameFiles.directory(game),to:result) }
+        catch {
+            try? FileManager.default.removeItem(at:folder)
+            throw error
         }
         return result
     }
@@ -313,11 +316,14 @@ struct DownloadsPanel: View {
         NavigationStack {
             List {
                 Section {
+                    NavigationLink { DatabasePanel(tab:tab) } label: {
+                        Label("База игры",systemImage:"tray.full.fill")
+                    }
                     LabeledContent("Сохранено в Lens", value:size(library.games.reduce(0) { $0 + $1.totalBytes }))
                     if let freeSpace { LabeledContent("Доступно для записи",value:size(freeSpace)) }
                     if let selected { LabeledContent("Эта папка",value:size(selected.totalBytes)) }
                 } footer: {
-                    Text("Объём файлов по журналу загрузок. Место на устройстве оценивает iOS. Хранилище сайтов WebKit учитывается отдельно.")
+                    Text("Сумма размеров полученных файлов и снимков базы. Место на устройстве оценивает iOS. Хранилище сайтов WebKit учитывается отдельно.")
                 }
                 Section {
                     TextField("Название игры", text: $name)
@@ -427,7 +433,7 @@ struct DownloadsPanel: View {
                 else { buildArchive(game) }
             } label: { Label("Сохранить папку в ZIP", systemImage: "doc.zipper") }
                 .disabled(tab.trackingGame || library.transfers.contains { $0.gameID == game.id })
-                .confirmationDialog("Для временного ZIP и его копии может потребоваться около " + size(game.exportEstimate) + ". Можно сохранить файлы по отдельности.",
+                .confirmationDialog("Для ZIP и возможной копии при передаче может потребоваться около " + size(game.exportEstimate) + ". Можно сохранить файлы по отдельности.",
                                     isPresented:$spaceWarning, titleVisibility:.visible) {
                     Button("Продолжить экспорт") { buildArchive(game) }
                     Button("Отмена",role:.cancel){}
